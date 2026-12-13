@@ -1,0 +1,41 @@
+{
+  "bundle_sha256": "906364b6f7617d9a74e299879c33389e056b88024381f3016b6de078a22ad81e",
+  "cli_args": [
+    "--stages",
+    "track2,track5,cortex",
+    "--n-cortex-facts",
+    "20",
+    "--seed",
+    "42"
+  ],
+  "elapsed_sec": 2053.43,
+  "exit_code": 0,
+  "hw_info": {
+    "cuda": "13.0",
+    "gpu_count": 1,
+    "gpus": [
+      {
+        "cc": [
+          8,
+          0
+        ],
+        "idx": 0,
+        "name": "NVIDIA A100-SXM4-40GB",
+        "vram_gb": 42.43
+      }
+    ],
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.0",
+    "triton": "3.8.0"
+  },
+  "log_path": "benchmarks/wave1_outputs/modal_wave1_a100_run.log",
+  "saved_artifacts": [
+    "benchmarks/wave1_outputs/wave1_manifest.json",
+    "benchmarks/wave1_outputs/wave1_receipt.json",
+    "benchmarks/wave1_outputs/wave1_stage1_track2.json",
+    "benchmarks/wave1_outputs/wave1_stage2_track5.json",
+    "benchmarks/wave1_outputs/wave1_stage3_cortex.json"
+  ],
+  "timed_out": false,
+  "utc_finished": "2026-12-12T02:07:57.148300+00:00"
+}

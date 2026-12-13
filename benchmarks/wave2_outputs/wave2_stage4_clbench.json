@@ -1,0 +1,233 @@
+{
+  "all_kill_bars_passed": true,
+  "clbench_metadata": {
+    "execution_source_tag": "PROTOCOL_REPLICATION_CL_BENCH_6DOMAINS_ARXIV_2606_05661",
+    "github_commit_sha": "5f8c50eb1e84b2eda2ef4faff757dfc812a0ea26",
+    "github_repo": "pgasawa/continual-learning-bench",
+    "github_tasks_discovered": [
+      "AGENTS.md",
+      "__init__.py",
+      "blind_spectrum_monitoring",
+      "codebase_adaptation",
+      "cohort_studies",
+      "database_exploration",
+      "exploitable_poker",
+      "sales_prediction",
+      "schedules.py",
+      "variants.py"
+    ],
+    "hf_commit_sha": "da903f2eb91844e2a736deca971713977706255c",
+    "hf_files_discovered": [
+      ".gitattributes",
+      "README.md",
+      "blind_spectrum_monitoring/mixed_grid_lifecycle.jsonl",
+      "blind_spectrum_monitoring/mixed_grid_lifecycle_metadata.json",
+      "codebase_adaptation/docker_image_tablib.tar.gz",
+      "codebase_adaptation/docker_image_tenacity.tar.gz",
+      "codebase_adaptation/final-dataset.jsonl",
+      "cohort_studies/cohort_definitions.json",
+      "cohort_studies/dbs/cadence_industrial.db",
+      "cohort_studies/dbs/cadence_industrial_s2.db",
+      "cohort_studies/dbs/cadence_urban.db",
+      "cohort_studies/dbs/cadence_urban_s2.db",
+      "cohort_studies/dbs/forge_industrial.db",
+      "cohort_studies/dbs/forge_industrial_s2.db",
+      "cohort_studies/dbs/forge_urban.db",
+      "cohort_studies/dbs/forge_urban_s2.db",
+      "cohort_studies/dbs/herald_rural.db",
+      "cohort_studies/dbs/herald_rural_s2.db",
+      "cohort_studies/dbs/herald_suburban.db",
+      "cohort_studies/dbs/herald_suburban_s2.db",
+      "cohort_studies/dbs/meridian_rural.db",
+      "cohort_studies/dbs/meridian_rural_s2.db",
+      "cohort_studies/dbs/meridian_suburban.db",
+      "cohort_studies/dbs/meridian_suburban_s2.db",
+      "cohort_studies/dbs/mosaic_suburban.db",
+      "cohort_studies/dbs/mosaic_suburban_s2.db",
+      "cohort_studies/dbs/mosaic_urban.db",
+      "cohort_studies/dbs/mosaic_urban_s2.db",
+      "cohort_studies/ground_truth.json",
+      "cohort_studies/instance_references.json",
+      "cohort_studies/metadata.json",
+      "database_exploration/products.db",
+      "database_exploration/products_drifted.db",
+      "database_exploration/questions.json",
+      "database_exploration/questions_post_drift.json",
+      "exploitable_poker/default_prompts.json",
+      "sales_prediction/docker_image.tar.gz",
+      "sales_prediction/furniture.json",
+      "sales_prediction/furniture_types.json",
+      "sales_prediction/locations.json"
+    ],
+    "hf_repo": "continual-learning-benchmark/continual-learning-bench-data"
+  },
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "official_clbench_sandbox_executed": false,
+  "protocol_scope": "6-domain 12-query synthetic protocol replication (NOT official CL-Bench Docker/DB leaderboard)",
+  "stateful_jubilee_v1_0": {
+    "bwt_pp": 0.0,
+    "cl_bench_gain_pp": 16.667,
+    "excised_domains": [
+      "clb_d2_blind_spectrum",
+      "clb_d5_exploitable_poker"
+    ],
+    "final_avg_acc_pct": 16.667,
+    "hot_eq_cold_del_sha_mismatches": 0,
+    "mean_immediate_acc_pct": 16.667,
+    "routing_acc_pct": 83.333
+  },
+  "stateful_seqlora": {
+    "arm": "SeqLoRA_HighLR_Collapse_Control",
+    "bwt_pp": -90.0,
+    "cl_bench_gain_pp": 0.0,
+    "control_failed_forgetting": true,
+    "final_avg_acc_pct": 0.0,
+    "grad_clip_norm": null,
+    "lr": 0.0025,
+    "mean_immediate_acc_pct": 75.0,
+    "per_item_final_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "per_item_immediate_acc": [
+      1.0,
+      0.5,
+      1.0,
+      1.0,
+      1.0,
+      0.0
+    ],
+    "persistent_optimizer": false,
+    "samples": [
+      {
+        "final_acc": 0.0,
+        "id": "clb_d1_codebase_adapt",
+        "sample": {
+          "gen": "SKU group group9 groupTag4950 spikes review time-2.30Cpu8951 spikes review4.26 clearance 419 clearance 455 flags group14",
+          "ok": false,
+          "q": "Run an isolated OrionBuild-v4 codebase target with the required lock v"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d2_blind_spectrum",
+        "sample": {
+          "gen": "SKU group B3000 spikes 1.2x during Friday flash windows when ambient temperature exceeds 29C; cap4101 serrine flash4100 ",
+          "ok": false,
+          "q": "A burst at -38 dBm hits Band B3 in Spectrum-Sector-K7; report the band"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d3_outbreak_cohort",
+        "sample": {
+          "gen": "SKU group S19R002934444292841190000000000000000000000000",
+          "ok": false,
+          "q": "Report Cohort-V9 Sub-cohort Gamma-4's R0, serial interval, and Tier-2 "
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d4_database_schema",
+        "sample": {
+          "gen": "SKU group SKU group 835 attribute group sh4958 flash flash safety stock safety stock safety stock safety stock safety sp",
+          "ok": false,
+          "q": "Write the LedgerDB-X12 warehouse join between shipments and carriers w"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d6_demand_forecast",
+        "sample": {
+          "gen": "SKU group: Friday peak spikes 2.3x during Friday flash windows when ambient temperature exceeds 29C; cap safety stock at",
+          "ok": false,
+          "q": "Forecast Retail-Region-M6 SKU Solis-Cold during a hot weekend-eve ther"
+        }
+      }
+    ],
+    "wall_clock_sec": 83.02,
+    "weight_decay": 0.0
+  },
+  "stateful_seqlora_tuned_baseline": {
+    "arm": "SeqLoRA_Tuned_1p5e4_Clipped_Baseline",
+    "bwt_pp": 0.0,
+    "cl_bench_gain_pp": 0.0,
+    "control_failed_forgetting": false,
+    "final_avg_acc_pct": 0.0,
+    "grad_clip_norm": 1.0,
+    "lr": 0.00015,
+    "mean_immediate_acc_pct": 0.0,
+    "per_item_final_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "per_item_immediate_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "persistent_optimizer": true,
+    "samples": [
+      {
+        "final_acc": 0.0,
+        "id": "clb_d1_codebase_adapt",
+        "sample": {
+          "gen": "To run an isolated OrionBuild-v4 codebase target with the required lock variable, you can use the following command:\n\n``",
+          "ok": false,
+          "q": "Run an isolated OrionBuild-v4 codebase target with the required lock v"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d2_blind_spectrum",
+        "sample": {
+          "gen": "Band 26 (B3) beacon 0x100000000000000000000000000000000000",
+          "ok": false,
+          "q": "A burst at -38 dBm hits Band B3 in Spectrum-Sector-K7; report the band"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d3_outbreak_cohort",
+        "sample": {
+          "gen": "Gamma-4 cohort R0 = 1.5; serial interval = 3.7 days; Tier-2 containment cutoff = 60% of population infected.",
+          "ok": false,
+          "q": "Report Cohort-V9 Sub-cohort Gamma-4's R0, serial interval, and Tier-2 "
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d4_database_schema",
+        "sample": {
+          "gen": "Join `shipments` table to `carriers` table on `carrier_id` and filter for `audit_status = 'passed'`: `SELECT * FROM ship",
+          "ok": false,
+          "q": "Write the LedgerDB-X12 warehouse join between shipments and carriers w"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "clb_d6_demand_forecast",
+        "sample": {
+          "gen": "To forecast Solis-Cold SKU demand during a hot weekend-evening thermal spike, apply a multiplier to the baseline demand.",
+          "ok": false,
+          "q": "Forecast Retail-Region-M6 SKU Solis-Cold during a hot weekend-eve ther"
+        }
+      }
+    ],
+    "wall_clock_sec": 64.74,
+    "weight_decay": 0.01
+  },
+  "stateless_base_avg_pct": 0.0,
+  "wall_clock_sec": 360.43
+}

@@ -1,0 +1,266 @@
+<hr>
+
+- **G** - God created us to be with Him.
+- **O** - Our sins separate us from God.
+- **S** - Sins cannot be removed by good deeds.
+- **P** - Paying the price for sin, Jesus died and rose again.
+- **E** - Everyone who trusts in Him alone shall not perish but have everlasting life.
+- **L** - Life with Jesus starts now and lasts forever!
+
+<hr>
+
+# Origins, Engineering Methodology & Acknowledgments
+
+This document records the intellectual origins, engineering and formal-verification methodology, Scriptural and bio-inspired conceptual catalysts, and acknowledgments behind **Mizpah** and **Jubilee (`jubilee_ai`)**.
+
+---
+
+## Acknowledgments & Faith
+
+I am deeply grateful to God, who is Jesus Christ, the King of Kings and Lord of Lords, for His providence, guidance, and grace throughout the development of this research. My parents and I prayed specifically over this project and over solving this continual-learning problem set, and God gave us what we asked for. _Soli Deo Gloria._
+
+> If you declare with your mouth, "Jesus is Lord," and believe in your heart that God raised him from the dead, you will be saved. — [**Romans 10:9 (NIV)**](https://www.biblegateway.com/passage/?search=Romans+10%3A9&version=NIV)
+
+> <sup>16</sup> For God so loved the world that he gave his one and only Son, that whoever believes in him shall not perish but have eternal life. <sup>17</sup> For God did not send his Son into the world to condemn the world, but to save the world through him. — [**John 3:16–17 (NIV)**](https://www.biblegateway.com/passage/?search=John+3%3A16-17&version=NIV)
+
+> As far as the east is from the west, so far has he removed our transgressions from us. — [**Psalm 103:12 (NIV)**](https://www.biblegateway.com/passage/?search=Psalm+103%3A12&version=NIV)
+
+> <sup>28</sup> "Come to me, all you who are weary and burdened, and I will give you rest. <sup>29</sup> Take my yoke upon you and learn from me, for I am gentle and humble in heart, and you will find rest for your souls. <sup>30</sup> For my yoke is easy and my burden is light." — [**Matthew 11:28–30 (NIV)**](https://www.biblegateway.com/passage/?search=Matthew+11%3A28-30&version=NIV)
+
+> "He will wipe every tear from their eyes. There will be no more death" or mourning or crying or pain, for the old order of things has passed away. — [**Revelation 21:4 (NIV)**](https://www.biblegateway.com/passage/?search=Revelation+21%3A4&version=NIV)
+
+- **Read Scripture (NIV):** [The Gospel of John](https://www.biblegateway.com/passage/?search=John+1&version=NIV) · [1 Corinthians 15](https://www.biblegateway.com/passage/?search=1+Corinthians+15&version=NIV) · [The Book of Revelation](https://www.biblegateway.com/passage/?search=Revelation+1&version=NIV) · [YouVersion Bible App](https://www.bible.com/app)
+
+### Engineering Ownership & Personal Background
+
+I want to be completely transparent about both my engineering ownership and my personal context. I conceived, directed, architected, and verified the research questions, architectural invariants, adversarial red-team methodology, and formal-verification standards across this repository and understand the mathematical and systems architecture I am shipping. At the same time, enduring the severe health trials required to bring this work to completion was far beyond my own strength—my parents and I prayed together specifically over this project and over solving this continual-learning problem set, relied on God, and believed, and God gave us what we asked for.
+
+I am 19 years old and an independent computer science researcher (**Congressional App Challenge** winner; admitted to the Computer Science programs at both the **University of Maryland, College Park** and the **University of Michigan**). Throughout high school and college, severe, previously untreated medical conditions—including **mast cell issues**, **POTS**, **hEDS** (soon to be reclassified as **HSD** by the global medical community), **IIHWOP**, and a pathogenic ***PKP2*** heart variant—left me genuinely struggling just to get by day to day and forced medical withdrawals from UMD before I had access to targeted therapies such as **cromolyn sodium**. I hold no prior academic publications or formal lab affiliation, which is why building and formally verifying this continual-learning research independently under those constraints means so much to me.
+
+God is using the guy who couldn't continue learning to enable continual learning in AI.
+
+### Family, Church, Mentors & Medical Care Team
+
+*(Note: Throughout these acknowledgments, friends, roommates, teammates, and classmates are listed by first name only out of respect for their privacy.)*
+
+- **Parents, Grandparents & Sister:** Above all other than God, I am deeply thankful to **both of my parents**—two truly wonderful, loving people—for their tremendous grace, Christlike example, and constant prayers through every trial. I am especially grateful to **my mom** for sticking by me relentlessly through every season of illness, caring for me with endless patience, tenderness, and strength, introducing me to art, and being an extraordinary artist herself. I am equally grateful to **my dad** for introducing me to computer science and always standing faithfully beside me—his own backup plan had been to study computer science at UMD had he not been admitted to **Kings Point** (the U.S. Merchant Marine Academy), the only college he applied to after telling his parents he would get in, where he was nominated by **Congressman Steny Hoyer**. I am also deeply grateful for **my grandparents**—including **my grandpa**, who encouraged me with STEM questions—for **my sister**—who is remarkably bright, kind, and encouraging—as well as the rest of my family *(omitted by name for privacy)*.
+- **Aunts, Uncles & Cousins:** I am especially thankful to **Uncle Alex** (**Dr. Alex Holston, MD, FAAP**—a brilliant retired U.S. Navy physician, U.S. Naval Academy mathematics graduate, board-certified neonatologist, pediatrician, clinical informatics leader, and founder of **Holston Health Group**: [Children's National Profile](https://appointments.childrensnational.org/provider/alexander-holston/4846000) · [Adventist HealthCare Profile](https://www.adventisthealthcare.com/doctors/profile/alexander-holston/)) for writing thoughtful articles on artificial intelligence ([*What Is AI? And Who Really Understands It?*](https://southasianherald.com/what-is-ai-and-who-really-understands-it/) · [Guidehouse: AI & Patient Records](https://guidehouse.com/insights/healthcare/2026/ai-and-patient-records) · [Guidehouse: The Future of AI in Healthcare](https://guidehouse.com/insights/healthcare/2026/ai-in-healthcare)) that inspired me to pursue the field; to **Uncle Calvin Holston** for asking me math problems as a kid and sparking my pursuit of mathematics; and to **Aunt Karina Cable** for sharing the inspiring stories of all of her kids—including my cousins **Marie Cable** graduating as valedictorian despite many challenges and **Abby Cable** graduating a year early—and encouraging me to keep going. I am also deeply grateful for all of my other aunts, uncles, and cousins *(names omitted for privacy)* for their tremendous love and support.
+
+> #### Featured Family Venture — [**Smeeple (www.smeeple.com)**](https://www.smeeple.com/)
+>
+> <a href="https://www.smeeple.com/"><picture><source media="(prefers-color-scheme: dark)" srcset="assets/smeeple-logo-dark.png" /><source media="(prefers-color-scheme: light)" srcset="assets/smeeple-logo-light.png" /><img alt="Smeeple — Talk to Experts Online" src="assets/smeeple-logo-light.png" width="280" /></picture></a>
+>
+> **[Smeeple](https://www.smeeple.com/)** is a 1:1 expert marketplace founded by my uncle [**Calvin Holston**](https://www.smeeple.com/ask-an-expert/ask-an-entrepreneurship-expert-calvin-holston)—a nuclear-engineering-trained builder and entrepreneur—connecting people directly with Olympians, World Champions, NFL veterans, creators, and verified Subject Matter Experts for live 1:1 video consultations, including **Ian Gunther** (4× NCAA champion Stanford gymnast, 10× All-American & U.S. National Team member), **Marquis Dendy** (U.S. Olympian & World Indoor Track & Field Champion), **Jamil Demby** (Super Bowl champion & NFL veteran, alongside fellow NFL veterans such as **Michael Ray Garvin** and **Brock Vereen**), **Brooke Baldwin** (World Champion waterskier), and experts across tech, business, sports, fitness, trades, and education.
+
+- **Medical Care Team — Walter Reed National Military Medical Center (WRNMMC) & Physicians:** I am deeply grateful to **Dr. Harshita Saxena, MD (WRNMMC)**—the first physician who truly believed me and expedited the specialist referrals I needed—and to my entire care team at **WRNMMC** (physicians, cardiologists, allergists, specialists, and clinical staff) for listening carefully, taking my health seriously, and continuing to watch over my health and protect my heart. I am also deeply thankful to **Dr. Luke Pittman**, whose friendliness and tender care were truly incredible—graciously spending over an hour and a half on the phone with me to help resolve my mast cell issues.
+- **Church & Christian Community:** Thank you to my home church, **[Friendship Community Baptist Church](https://fcbc.church/)** (Lead Pastor **Dr. Robert Kendall**, pastors, elders, and congregation), the Christian mentors and fellowships at UMD (**BCM — Baptist Collegiate Ministries**, **Journey**, **RUF**, and **InterVarsity** — including **Mr. Josh** and **Mrs. Hannah**, **Pastor David**, the other **Josh**, both **Davids**, **JD**, **Evan**, **Mr. Ben**, **Mr. Adam**, **Caleb**, **Chloe**, **Trent**, **Julyana**, **Will**, and the other **Ben**), **[Living Waters](https://www.youtube.com/@LivingWaters)**, **Pastor Cliffe Knechtle** and **Stuart Knechtle** ([Give Me An Answer](https://givemeananswer.org/), authors of *Demolishing Doubt: Discover How Your Deepest Questions Can Lead to Life-Giving Faith* — [Amazon](https://www.amazon.com/dp/0310370809) · [Zondervan](https://www.zondervan.com/9780310370802/)), and **Life.Church** for the [YouVersion Bible App](https://www.bible.com/app).
+- **Roommates:** I am forever grateful for my current roommates—**David** (a brilliant engineer), **Aarav** (an extraordinarily gifted STEM student), and **Kenneth** (a deeply insightful, outstanding mathematician)—as well as my freshman-year roommate at UMD, **Noah** (a brilliant computer science student studying quantum computing), who showed extraordinary kindness, grace, and encouragement while I was navigating severe untreated illness during my first year in 2025.
+- **Close Friends & UMD Community:**
+  - **Close Friends:** Deeply grateful to **Jeremy**, **Michael**, **Drake**, **Emmanuel**, **Tobias**, **Calvert**, **Conner**, **Oliver**, **Kennedy**, **Chloe**, **Rebecca**, **Mikaella**, **Joshua**, **Anna**, **Gift**, **Steven**, **Mr. Ishmael**, **Jacob**, **John**, **Leyla**, **Tom**, **Grayson**, **Alex**, **Mohammed**, **Laila**, and **Trynt** for sticking by me through illness with tremendous love and kindness.
+  - **UMD Friends & 4th Floor of Pyon-Chen Hall (2025):** Thank you individually for your kindness and grace to **Brendan**, **Matthew**, **Nathan**, **Nikhil**, **Ojas**, **Mariama**, **Ashli**, **Colin**, **Linus**, **Diego**, **Vincent**, both **Bens**, **Gordon**, **Nate**, **Ryan**, **Aiden**, **Chase**, **Lauren**, **James**, **Arnav**, **Odesé**, **Cassie**, **Maggie**, **Summer**, **Aaryan**, **Alyssa**, **Rock**, **Chloe**, **Jasmin**, **William**, **Minh**, **Marcus**, **Didi**, **Tsige**, **Donya**, **Isha**, **Zahrah**, **Amy**, **Maxynne**, **Zaara**, and **Daniel**.
+- **Educators, Mentors & Friends:** I am deeply grateful to **Congressman Steny Hoyer** and **Mr. Mark Hamilton** (Congressional App Challenge), the **University of Maryland** and **University of Michigan** Computer Science communities, my professors, TAs, and project teammates at UMD, my high-school, middle-school, and elementary-school teachers, coaches, and counselors (especially my AP Calculus, Calculus 3, AP Physics, AP Literature, AP Statistics, and Computer Science educators), the staff of **[Calvert Library](https://calvertlibrary.info/)** and all of my close friends who stood by me through illness.
+- **Music & Artists:** Music also carried me through my darkest seasons. I love **Tyler Joseph** and **Josh Dun** of **[Twenty One Pilots](https://www.twentyonepilots.com)** ([Spotify](https://open.spotify.com/artist/3YQKmKGau1PzlVlkL1iodx) · [YouTube](https://www.youtube.com/@twentyonepilots) · [Pandora](https://www.pandora.com/artist/20-1-pilots/ARqjn6Xcg9mvjKP))—their music, alongside the Lord, helped keep me alive through high school—as well as **[TobyMac](https://tobymac.com)** ([Spotify](https://open.spotify.com/artist/5VX8hxrcfJWwaTLiqGUHG3) · [YouTube](https://www.youtube.com/@tobymacmusic) · [Pandora](https://www.pandora.com/artist/tobymac/ARpmz2nlq3wKfrP)), **[Skillet](https://skillet.com)** and **John Cooper** ([Spotify](https://open.spotify.com/artist/49bzE5vRBRIota4qeHtQM8) · [YouTube](https://www.youtube.com/@skilletband) · [Pandora](https://www.pandora.com/artist/skillet/ARzprxm4kq7p2ZX)), **[Manafest](https://manafest.com)** ([Spotify](https://open.spotify.com/artist/4uOFEWy9mIcvQbr03IbPcL) · [YouTube](https://www.youtube.com/@Manafest) · [Pandora](https://www.pandora.com/artist/manafest/ARbzmg4X2Pzp5gm))—whose music, along with Skillet and TobyMac, also helped keep me alive—and **[Stryper](https://www.stryper.com)** ([Spotify](https://open.spotify.com/artist/6lE1ly8K8H7u8k2ej2plvv) · [YouTube](https://www.youtube.com/@stryperofficial) · [Pandora](https://www.pandora.com/artist/stryper/ARVlcvwtKb63lX6)). Shout-out as well to **Steven Kendall**, an extraordinary guitarist and singer behind **Sleep Machine** ([YouTube](https://www.youtube.com/@SleepMachineBand) · [Instagram](https://www.instagram.com/sleepmachinerocks)) and **Anoint the Fallen** ([Instagram](https://www.instagram.com/anointthefallen/)).
+
+### Mathematical, Scientific, Technology & Open-Source Foundations
+
+- **Foundations of Computing & Mathematics:** This work stands on the shoulders of **Alan Turing**, **Charles Babbage**, **Ada Lovelace**, **Claude Shannon**, **John von Neumann**, and **Grace Hopper**, as well as the mathematicians whose theorems directly power the proofs and algorithms in this repository—**Emmy Noether**, **Alexander Grothendieck**, **Jean Ville**, **Werner Fenchel**, **R. Tyrrell Rockafellar**, and **Roger J-B Wets**.
+- **AI Research Labs & Compute Partners:**
+  - **Google DeepMind & Google (Dr. Demis Hassabis, Sundar Pichai, Larry Page, & Sergey Brin):** Deeply grateful both personally—because **Gemini** helped me identify what I had before I went to my doctors for clinical validation—and technically, for building **Gemini Neon** (original Chrome co-conspirator) and **Gemini** (Antigravity primary agentic engineering & verification assistant), as well as bridging neuroscience, information access, and scientific AI discovery.
+  - **Anthropic (Dr. Dario Amodei, Levent Alpöge, & Team):** Deeply grateful for Dr. Amodei's scientific rigor and principled caution on AI safety—which directly inspired my focus on formal proofs, provable boundaries, and adversarial verification—for **Levent Alpöge**, whose groundbreaking AI-assisted formalization work in **Lean 4** directly inspired me to build and mechanically verify this project with Lean 4, and for **Claude Fable 5.2 Max** (Two-World Interface Calculus, Maxwell Unification `MW-E4`, hostile crucible hardenings) and **Claude Opus 5.5** (foundational monographs & axiomatizations).
+  - **OpenAI (Sam Altman & Team):** Grateful for Mr. Altman's calm conviction and bold ambition in pushing the AI frontier forward, for the earlier frontier models that contributed to the Continual Learning Trilemma and upstream Lean 4 proofs, and for the brand-new **GPT-6.3 Astra** release powering our v2.0 frontier continual-learning proofs.
+  - **NVIDIA (Jensen Huang & Team), Modal, & Google Colab:** Grateful to Mr. Huang and NVIDIA for decades of GPU engineering that built the physical engine of modern AI, and to **Modal** and **Google Colab** for cloud GPU infrastructure making live T4, L4, A100, and H100 silicon verification possible from a laptop without a dedicated GPU.
+  - **Broader Technology Builders & Infrastructure:** Deep appreciation for **Mark Zuckerberg** and **Meta** (a relentless, generational builder who launched at 19 and kept shipping at global scale—seconding **Alexandr Wang**'s observation on his Bayesian thinking—plus a shout-out to **Muse** for being genuinely hilarious), **Bill Gates** (whose foundational software vision and clear-eyed caution on AI trajectory inspired mathematically bounded continual learning), **Elon Musk** (for first-principles engineering execution on hard physical and medical problems), **Satya Nadella** and **Microsoft** (GitHub, cloud infrastructure, and developer ecosystems), **Tim Cook** and **Apple** (craftsmanship, hardware-software integration, and reliability), **Jeff Bezos**, **Andy Jassy**, and **Amazon / AWS** (cloud infrastructure backbone, as well as fast everyday access to supplies and over-the-counter options that helped me systematically narrow down and manage mast cell symptoms while seeking formal care), and **Palantir** (and founder **Peter Thiel**) for their work helping protect national security.
+- **Open-Source, Formal Verification & Continual Learning Communities:** Deep thanks to **Dr. Leonardo de Moura**, the **Lean FRO**, and all **Lean 4** and **Mathlib** contributors; **PyTorch**, **Hugging Face**, **Qwen (`Qwen2.5`)**, **BAAI (`bge-m3`)**, and **SmolLM**; the researchers whose work on wake/sleep memory consolidation and Complementary Learning Systems inspired me to think about sleep consolidation in continual learning — **Google Research** (**Ali Behrouz, Farnoosh Hashemi, Adel Javanmard, and Vahab Mirrokni** — *Language Models Need Sleep*, *Titans*, and *Nested Learning*), the **University of Maryland & Carnegie Mellon University** team (**Sangyun Lee, Sean McLeish, Tom Goldstein, and Giulia Fanti** — *Do Language Models Need Sleep?*), and **James McClelland, Bruce McNaughton, and Randall O'Reilly** (CLS); and the continual-learning researchers behind **GPM**, **O-LoRA**, **EWC**, **Split-CIFAR-100**, **BANKING77**, **CLINC150**, **Cortex**, and **CL-Bench**, whose published methods and benchmarks provide the rigorous baselines evaluated here.
+
+---
+
+## 1. How This Research Began, Build Timeframe & Engineering Methodology
+
+This research program did **not** begin by forcing Scripture onto machine learning. It began in **early December 2026** (the week after I returned to church on Sunday, November 29, 2026; first repository code files created **December 4, 2026**) from a clean mathematical question, and progressed to the shipped, formally verified, live-A100-benchmarked **Jubilee (`jubilee_ai` v1.0.0)** release on **December 11, 2026**—**roughly one week of active repository development**:
+
+- **Early Dec – Dec 4, 2026 (Concept & Mizpah):** Initial Chrome session with **Gemini Neon** isolating the **Dual-Probe Canonical Observer Theorem**, followed by the first repository files (`dpcocl_core.py`, `benchmark_dpcocl.py`, Tesla T4 iso-memory runs).
+- **Dec 8, 2026 (The Trilemma):** Author-led adversarial refutation of *Cohomological Gathering*, forcing **The Continual Learning Trilemma** and **Law 1 (Per-Source Exact Integer Ledgers)**.
+- **Dec 9–10, 2026 (Formal Cathedral & Unification):** `StrongManCommutator.lean`, the complete `49`-module Self-Rewriting Campaign (`SR-01..SR-49`), `JUBILEE_50_MAP.md`, and Claude Fable 5.2 Max's Relativity & Maxwell Unification passes (`D_audit ->> D_serve`, `MW-E4`).
+- **Dec 11, 2026 (Jubilee v1.0.0 Hardening & Silicon Verification):** Unified `jubilee_ai` v1.0.0 engine, `235` public (`289` total) zero-`sorry` Lean 4.36.0 theorems across `10` modules, **15-Agent Hostile Red-Team Assault (`B01`–`B15`)**, **7-Law Algebraic Armor** + **`M1–M5` Unification**, `151` tests, and clean post-hardening single-shot NVIDIA A100 `ACCEPT` receipts.
+
+1. **Initial Abstraction & Core Theorem:** In that initial Chrome session with **Gemini Neon**, an open conceptual prompt (*"what if data could label humans?"*) was immediately stripped of all philosophical and human-facing framing to isolate only the bare geometry underneath—producing the **Dual-Probe Canonical Observer Theorem**, which bounds backward forgetting via compressed dual probes and whitened curvature statistics under a strict `64 KB/task` iso-memory cap (**Mizpah**).
+2. **Multi-Model Adversarial Verification Workflow:** Rather than trusting any single LLM output, I structured the research as a **cross-model adversarial pipeline**:
+   - **Divergent Synthesis + Hostile Refutation:** Frontier models from independent families (Gemini, Claude, GPT) cross-examined each other's proofs and implementations, explicitly hunting for sycophancy, hidden assumptions, and counterexamples.
+   - **Mechanical Ground Truth (`Lean 4.36.0`):** Every load-bearing invariant was mechanized in **Lean 4.36.0** under `-DwarningAsError=true` with **zero `sorry`**, **zero custom axioms**, **zero `native_decide`**, and **zero `implemented_by`**, mechanically rejecting every hand-waved analogy or broken proof.
+   - **Pre-Registered Silicon Falsification & Red-Teaming:** Claims were subjected to a **15-Agent Hostile Red-Team Assault (`B01`–`B15`)**—whose recurring failure patterns drove two unifying formal kernels (**7-Law Algebraic Armor** and **`M1–M5` Unification**) instead of ad-hoc patches—and verified on live **NVIDIA T4 / L4 / A100 / H100** silicon with signed SHA-256 receipts reporting both passes and honest kill-bar misses.
+
+---
+
+## 2. How Scriptural Framing Interacted With the Mathematics (Honest Scope)
+
+Every theorem compiled in Lean 4 across this repository stands strictly on standard mathematical axioms (`propext`, `Classical.choice`, `Quot.sound`). Any reader could replace every Biblical or physiological name with dry Greek symbols and every proof would verify identically.
+
+> **DISCLAIMER: Theological Clarity & Attribution:** None of the analogies below claim that Scripture teaches software engineering, nor do they equate human algorithms with God's redemptive work. Each passage is read first in its primary historical-grammatical and Christological meaning (consistent with **GotQuestions.org**), while its structural patterns served purely as conceptual catalysts or framing analogies. **Gemini Neon** assisted in cross-referencing **GotQuestions.org**'s commentary to check primary Biblical interpretations (GotQuestions.org itself did not author or endorse these technical mappings). While every mathematical theorem and line of code in the engine is mechanically verified in Lean 4 and tested on live hardware, I have not independently audited every theological commentary cross-reference here—so please feel free to suggest theological corrections, better verses, or stronger analogies by emailing [thaddeusholston@gmail.com](mailto:thaddeusholston@gmail.com).
+
+To stay strictly honest about **timing and causality** (what catalyzed new math *before* a proof existed versus what served as post-hoc naming or structural mapping *after* the math existed), the five core passages are classified explicitly below:
+
+| # | Passage | Honest Role | Timing Relative to the Math |
+| :-: | :--- | :--- | :--- |
+| **1** | [`Genesis 31:49, 31:52`](https://www.biblegateway.com/passage/?search=Genesis+31%3A44-53&version=NIV) (*Mizpah*) | **`[Post-Hoc Naming → Guiding Anchor]`** | Found **after** the Dual-Probe Canonical Observer Theorem existed; its stateless boundary-witness framing then guided the move toward exact `Hot == Cold` unlearning and `D_audit ->> D_serve`. |
+| **2** | [`Matthew 18:20`](https://www.biblegateway.com/passage/?search=Matthew+18%3A20&version=NIV) *(prayed w/ [`Mark 11:24`](https://www.biblegateway.com/passage/?search=Mark+11%3A24&version=NIV))* | **`[Directly Critical Catalyst — via Author-Led Adversarial Refutation]`** | Raised **before** the Continual Learning Trilemma existed (Dec 8, 2026); prompted *Cohomological Gathering*, after which rejecting flattering AI framing and demanding flaw-hunting directly forced **The Continual Learning Trilemma** & **Per-Source Exact Integer Ledgers**. |
+| **3** | [`Mark 3:27`](https://www.biblegateway.com/passage/?search=Mark+3%3A27&version=NIV) & [`Matthew 12:29`](https://www.biblegateway.com/passage/?search=Matthew+12%3A29&version=NIV) | **`[Directly Critical Conceptual Catalyst]`** | Raised **before** the commutator proof existed (Dec 9, 2026); directly inspired the pre-edit sink-binding pattern (`unbind ∘ E ∘ bind`), `StrongManCommutator.lean`, and Jubilee's RMSNorm-centered bounds (`Lemma C+`). |
+| **4** | [`Genesis 1:6–8, 1:11–12, & 1:29`](https://www.biblegateway.com/passage/?search=Genesis+1%3A6-12&version=NIV) | **`[Directly Critical Upstream (SR-08) / Indirect Framing in Jubilee v1.0]`** | Encountered on [dailyverses.net](https://dailyverses.net) **before** Wave 2 (Dec 9, 2026); directly generated upstream **`SR-08` (Seed-in-Fruit Coalgebra)** (`180.9×` fewer proposals, `443.2×` fewer draws at depth 6), while serving as broader boundary framing in `jubilee_ai` v1.0. |
+| **5** | [`Leviticus 25:8–10`](https://www.biblegateway.com/passage/?search=Leviticus+25%3A8-10&version=NIV) & [`25:4, 11, 14–16, 23, 29–32, 35–41`](https://www.biblegateway.com/passage/?search=Leviticus+25%3A29-32&version=NIV) | **`[Post-Hoc Naming & Structural Map → Stage-50 Charter]`** | Mapped **after** `SR-01..SR-49` and `RevocabilityTier` already existed (Dec 10, 2026); gave **Jubilee** its name, structured `JUB-01..JUB-06` (`JUBILEE_50_MAP.md`), and cleanly organized tiered revocability (`TIME_LOCKED` vs. perpetual `SINGLE_RECORD_GDPR_EXACT_A2`). |
+
+- **Mizpah & Stateless Remission (*Genesis 31:49, 31:52* → [README.md](README.md), upstream `DiscreteNoetherGrothendieck.lean`):**
+  - *Primary Biblical Meaning:* Far from a sentimental blessing, *Mizpah* ("watchtower") was a guarded legal boundary treaty and mutual-accountability stipulation between Jacob and Laban erecting a stone witness pile (*Galeed*), invoking God as omniscient overseer so neither party would cross the boundary to harm the other once out of sight.
+  - *Structural Analogy:* Framing retention as a stateless boundary witness (zero frozen teacher model held hostage in VRAM) and unlearning as exact algebraic remission (`+m - m = 0`, `Hot == Cold`) versus irreversible external public sinks (upstream `SR-41` `IrreversibleExternalEffects.lean`).
+  > It was also called Mizpah, because he said, "May the LORD keep watch between you and me when we are away from each other." — [**Genesis 31:49 (NIV)**](https://www.biblegateway.com/passage/?search=Genesis+31%3A49&version=NIV)
+  >
+  > This heap is a witness, and this pillar is a witness, that I will not go past this heap to your side to harm you and that you will not go past this heap and pillar to my side to harm me. — [**Genesis 31:52 (NIV)**](https://www.biblegateway.com/passage/?search=Genesis+31%3A52&version=NIV)
+
+- **Where Two or Three Gather → Adversarial Refutation & The Trilemma (*Matthew 18:20*, prayed alongside *Mark 11:24*):**
+  - *Primary Biblical Meaning:* In context ([Matthew 18:15–20](https://www.biblegateway.com/passage/?search=Matthew+18%3A15-20&version=NIV)), this is specifically about **church discipline**—echoing the *"two or three witnesses"* of v. 16 (`Deuteronomy 19:15`) to assure Christ's divine backing and authority when the church faithfully confronts unrepentant sin (not a minimum quota for prayer, since Christ is always with every believer individually). Likewise, [Mark 11:24](https://www.biblegateway.com/passage/?search=Mark+11%3A24&version=NIV) calls for wholehearted trust in God's faithfulness subject to His sovereign will (`1 John 5:14`), right motives (`James 4:3`), and a forgiving heart (`Mark 11:25`), not a blank-check formula.
+  - *Historical Role:* Raising `Matthew 18:20` sparked an initial AI synthesis (*The Law of Cohomological Gathering*). Catching the risk of prompt-mirroring rhetoric and immediately demanding ruthless mathematical flaw-hunting proved that `"two or three"` is not universal against order-`k` parity adversaries and exposed the Pitman–Koopman–Darmois nonlinear representation bottleneck—directly yielding **The Continual Learning Trilemma** (*at most two of Bounded Memory, Exact Forgetting, and Open-Ended Plasticity*) and **Law 1 (Forced Per-Source Exact Integer Ledgers)**.
+  > "For where two or three gather in my name, there am I with them." — [**Matthew 18:20 (NIV)**](https://www.biblegateway.com/passage/?search=Matthew+18%3A20&version=NIV)
+
+- **Binding the Strong Man (*Mark 3:27 / Matthew 12:29* → upstream `StrongManCommutator.lean` & [LemmaCPlusVerified.lean](LemmaCPlusVerified.lean)):**
+  - *Primary Biblical Meaning:* Refuting the Pharisees' Beelzebul accusation, Jesus identifies **Himself alone** (the Stronger Man) as the One who binds **Satan** (the strong man) to rescue captive souls from Satan's domain—demonstrating Christ's supreme authority over demonic power (not a formula for believers to bind demons in their own strength).
+  - *Structural Analogy:* Borrows strictly the abstract order-of-operations principle Jesus stated: an unkeyed edit inside a strongly resisted domain fails unless the dominant opposing force (such as an **RMSNorm activation sink**) is bound first (`unbind ∘ E ∘ bind`), unifying six subsystems under one commutator meta-theorem without equating any neural mechanism with Satan or with Christ's spiritual work.
+  > In fact, no one can enter a strong man's house without first tying him up. Then he can plunder the strong man's house. — [**Mark 3:27 (NIV)**](https://www.biblegateway.com/passage/?search=Mark+3%3A27&version=NIV)
+  >
+  > Or again, how can anyone enter a strong man's house and carry off his possessions unless he first ties up the strong man? Then he can plunder his house. — [**Matthew 12:29 (NIV)**](https://www.biblegateway.com/passage/?search=Matthew+12%3A29&version=NIV)
+
+- **Created Boundaries & Self-Seeding Lineage (*Genesis 1:6–8, 1:11–12, & 1:29* → upstream `SR-08` Seed-in-Fruit Coalgebra):**
+  - *Primary Biblical Meaning:* **Genesis 1:6–8** describes the physical expanse (*raqia'*, sky/heaven) God created to divide the waters below from the waters above; **1:11–12** establishes created biological reproductive boundaries (*"according to their various kinds"*, *min*); and **1:29** records God's original plant-based dietary provision for humanity in Eden before the Fall.
+  - *Structural Analogy:* Inspired separating an immutable Level-0 verification boundary from dual `(fruit, seed)` capabilities below it in upstream **`SR-08`**, collapsing discovery from exponential to polynomial (`180.9×` fewer proposals and `443.2×` fewer draws at depth 6) while preserving exact ancestral-lineage excision (`Hot == Cold`).
+  > Then God said, "I give you every seed-bearing plant on the face of the whole earth and every tree that has fruit with seed in it. They will be yours for food." — [**Genesis 1:29 (NIV)**](https://www.biblegateway.com/passage/?search=Genesis+1%3A29&version=NIV)
+
+- **The `7 × 7 = 49` Campaign & Civil Statutes of Leviticus 25 (*Leviticus 25:8–10, 29–32* → Stage-50 Charter `JUBILEE_50_MAP.md` & [LifelongJubileeTrack4.lean](lean/LifelongJubileeTrack4.lean)):**
+  - *Primary Biblical Meaning:* Every 50th year after seven sabbatical cycles (`7 × 7 = 49`), God ordained the Year of Jubilee for ancient Israel—cancelling debts, releasing Hebrew servants, and restoring ancestral land—pointing forward as an Old Testament shadow to spiritual freedom, forgiveness, and eternal rest in **Jesus Christ**.
+  - *Structural Analogy:* Strictly civil/statutory property rules (excluding sacred Day of Atonement / Kinsman-Redeemer typology) mapped cleanly onto the `7 × 7 = 49 → 50` consolidation cadence and tiered revocability (`Lev 25:29–32` walled-city 1-year `TIME_LOCKED` → `PUBLIC_IRREVOCABLE` vs. unwalled/Levitical perpetual `SINGLE_RECORD_GDPR_EXACT_A2`).
+  > <sup>8</sup> Count off seven sabbath years—seven times seven years—so that the seven sabbath years amount to a period of forty-nine years. <sup>9</sup> Then have the trumpet sounded everywhere on the tenth day of the seventh month; on the Day of Atonement sound the trumpet throughout your land. <sup>10</sup> Consecrate the fiftieth year and proclaim liberty throughout the land to all its inhabitants. It shall be a jubilee for you; each of you is to return to your family property and to your own clan. — [**Leviticus 25:8–10 (NIV)**](https://www.biblegateway.com/passage/?search=Leviticus+25%3A8-10&version=NIV)
+
+### Research Note on Cross-Domain Analogy Prompting & Formal Verification
+
+**DISCLAIMER:** To stay strictly honest about the academic literature, **there is currently no peer-reviewed research specifically studying prompting AI models to correlate Biblical Scripture with mathematical proofs or software codebases.** The closest established findings address a broader mechanism—**far-transfer relational analogy paired with mechanical verification**:
+
+- **Relational Structure-Mapping (Gentner, *Cognitive Science*, 1983):** Productive analogies map interconnected systems of relations (boundaries, preconditions, hierarchies, and causal chains) across unrelated domains rather than surface word similarity.
+- **Analogical Prompting in LLMs (Webb, Holyoak, & Lu, *Nature Human Behaviour*, 2023; Yasunaga et al., *ICLR*, 2024):** Analogical prompting can help pull LLMs away from narrow, repetitive textbook defaults during mathematical and coding reasoning.
+- **Lean 4 as an Unforgiving Filter:** Because cross-domain analogies can easily produce forced parallels in natural language, pairing divergent exploration with a strict proof assistant (**Lean 4**, zero `sorry`, zero custom axioms) mechanically rejects every flawed analogy and keeps only the mathematics that actually proves.
+
+---
+
+## 3. Medical Context for Bio-Inspired References in the Codebase
+
+Readers inspecting the broader research repository will notice occasional physiological and clinical terminology—perfusion shock, pre-positioned access, fluid overload, immune hyper-reactivity, upstream mast-cell stabilization, and rare pathogenic genetic variants.
+
+### A. Where Bio-Inspired Modeling Appears in the Formal Proofs
+Pure software metaphors (*snapshots, rollbacks, filters*) miss failure modes that become concrete when viewed through homeostatic physiology:
+
+- **Homeostatic Self-Modification (upstream `HomeostaticSelfMod.lean`, Jewel 43; shipped runtime in [audit_ledger.py](src/jubilee_ai/audit_ledger.py)):** Formalized three theorems missed by naive two-verb `(Promote, Rollback)` systems: (1) rolling back code cannot restore lost exogenous viability (`two_verb_shock_dead_basin`); (2) rescue conduits must be pre-positioned before collapse rather than installed mid-failure (`late_conduit_install_impossible`, `level0_asymmetric_conduit_zero_commutator`); and (3) unbounded rescue attempts cause overload, forcing finite resuscitation fuel and fail-closed quarantine (`anti_fluid_overload_hard_quarantine`).
+- **Bio-Inspired Frontier Theorems (upstream `BioFrontiers.lean`, Jewels 44–46):** Formalized kinship-lineage fleet warning ceilings (inspired by *PKP2* cascade screening), upstream gate stabilization vs. downstream clamping (inspired by mast-cell stabilizers vs. antihistamines), and internal-pressure pre-cliff strain probes (inspired by IIHWOP—subsequently tested empirically and replaced in Jubilee v1.0 by deductive spectral caps after failing `K-B5`).
+- **Immune Hyper-Reactivity & Clinical Record Retraction (upstream Jewel 14):** Modeling safety gates like a restrained immune system surfaced autoimmune false-positive cascades, motivating Ville bounds, two-sided conformal sandwiches, and exact single-record retraction for confounded clinical records.
+
+### B. Brief Personal Context
+Those mechanisms did not come from a textbook—they grew directly out of living through a multi-year diagnostic odyssey with **hEDS** (soon to be reclassified as **HSD** by the global medical community), **POTS**, severe post-viral **mast cell issues**, **IIHWOP**, and a **pathogenic *PKP2* cardiac variant** (which carries elevated risk of arrhythmogenic cardiomyopathy under intense endurance exertion). Ironically, the very hypermobility injuries and mast-cell flares that forced me away from high-intensity endurance cycling, track, and other sports—and eventually forced medical withdrawals from UMD—protected my heart from potentially fatal exertion before the *PKP2* variant was discovered.
+
+After roughly two and a half years of searching for answers, I asked the elders of my church to pray over me in obedience to Scripture:
+
+> <sup>14</sup> Is anyone among you sick? Let them call the elders of the church to pray over them and anoint them with oil in the name of the Lord. <sup>15</sup> And the prayer offered in faith will make the sick person well; the Lord will raise them up. If they have sinned, they will be forgiven. — [**James 5:14–15 (NIV)**](https://www.biblegateway.com/passage/?search=James+5%3A14-15&version=NIV)
+
+Approximately three weeks later (March 2026), I discovered what I had with **Google's Gemini** and went to my doctors for clinical validation—after which **Dr. Harshita Saxena, MD** and my multidisciplinary care team at **Walter Reed National Military Medical Center (WRNMMC)** listened carefully, expedited specialist evaluations, and stepped in to evaluate and care for my health—and **Dr. Luke Pittman**—whose friendliness and tender care were truly incredible—graciously spent over an hour and a half on the phone with me to help resolve my mast cell issues. Earlier this year I could barely sit up in a chair, and today—thanks to God—I can sit up and work for long stretches. I remain profoundly grateful to God for keeping me alive—and to my family, Dr. Pittman, and my team at WRNMMC for caring for me and giving me the chance to build and share this work openly.
+
+---
+
+## 4. Professors, Instructors & Educators
+
+I am deeply grateful to the professors, instructors, teaching assistants, teachers, coaches, counselors, librarians, and school staff who taught, mentored, and supported me along the way:
+
+### University of Maryland, College Park
+- **Professor Roland Rust** (*The Societal Impact of Artificial Intelligence*, HNUH 248C)
+- **Professor Ariana Nash** (*"Normal Led to This": Health, Global Crisis, and Social Transformation*, HNUH 288O) — for her kindness and for encouraging me to put my health first and pursue what brings joy and fulfillment, which I took to heart through this project.
+- **Instructor Larry Herman** (Computer Science) — thank you for being genuinely funny and making computer science class enjoyable.
+- **Ryan Himes** (Computer Science Teaching Assistant) — for his remarkable kindness, encouragement, and reassurance when illness forced me to step back from classes, reminding me to put my health first and giving me confidence in my computer science abilities.
+- **Project Teammates:** **Adi** and **Anthony** (HNUH 288O), who finished our entire group project themselves after I withdrew and reached out to check in on my health; and **Sydney**, **Halim**, and **Pasawut (Victor)** (HNUH 248C, Fall 2025), who stepped up and finished our group project while I was severely ill.
+- And every other professor, instructor, and TA at UMD who invested in my education.
+
+### Huntingtown High School
+
+*Teachers, Coaches & Academic Mentors*
+- **Mr. Thomas Currier** (retired) — taught me computer science in high school, brought tremendous kindness and happiness to every day, and always made time for long, meaningful conversations.
+- **Mrs. Meghan Johnson** — taught me computer science later in high school after Mr. Currier retired, as well as half a year of 10th-grade accelerated chemistry/physics, with tremendous kindness and happiness.
+- **Dr. Johnson Mathew** — a remarkably gifted mathematician holding multiple doctorates who taught me AP Calculus, guided me through both exams, and showed extraordinary humility and warmth—even signing my Bible when I asked.
+- **Mrs. Casie Reynolds** — taught me high school Calculus 3 and was remarkably kind and generous to me while I was severely ill.
+- **Dr. Justin Charlebois** — an extraordinary, compassionate English educator who went above and beyond for me both during the school year and in summer school, helping me succeed in AP Literature while I was severely ill.
+- **Dr. Radhika Plakkot** — Core Lead in Science and sponsor of the STEM club; an extraordinary, deeply inspiring educator, a brilliant scientist, and one of the most passionate, encouraging, warmhearted, and genuinely remarkable mentors anyone could ever hope to have.
+- **Mrs. Deborah Heyes** (retired) — taught me AP Physics in junior year; even when severe illness left me exhausted and struggling through class, she was endlessly patient and helped me succeed in the class and on the exam.
+- **Dr. Maggie Wilkosz** — a deeply knowledgeable Spanish teacher who taught the language masterfully and treated me with extraordinary grace and warmth.
+- **Mr. Jonathan Moreland** — truly one of the finest social studies teachers imaginable; he taught me AP World History and AP European History, was extraordinary, funny, and endlessly supportive when I was sick, shared long, thoughtful conversations with me, and genuinely felt like family.
+- **Ms. Jessa Sablan** — our band director, who was exceedingly gracious, perceptive, and compassionate.
+- **Ms. Sara Moran** — always cheerful and welcoming in the halls and a wonderful supporter of the band program alongside Ms. Sablan.
+- **Ms. Nicole Connolly** — sharp and generous, helping me with freshman-year English and writing me a recommendation letter.
+- **Ms. Karen Wood** — consistently compassionate and steadfast in AP English Language right as my severe illness was setting in, helping me pull through.
+- **Ms. Madeline Gall** — extraordinarily patient and understanding in AP Statistics, extending grace throughout my illness.
+- **Mrs. Jennifer Sammons** — remarkably gracious and supportive in senior-year AP Psychology, helping me succeed even while severely ill and struggling to keep up with assignments.
+- **Ms. Amy Trainer** — an encouraging, approachable 10th-grade English teacher who always stopped to say hello and share thoughtful discussions.
+- **Ms. Jennifer Howell** — a perceptive, supportive freshman-year biology teacher.
+- **Mr. Robert James** — an upbeat, funny, and caring freshman-year AP U.S. History teacher who consistently took time to catch up and say hello.
+- **Mr. Robert Martin** — genuinely kind, insightful, approachable, and generous with his time, co-leading Mu Alpha Theta alongside **Mrs. Martin**.
+- **Mr. Paul Friel** — an inspiring freshman-year weightlifting teacher who held everyone to a high standard in the best way possible, and an outstanding football coach who let me work out and genuinely wished me well when I had to step away.
+- **Mr. Justin Pope** — a kindhearted teacher and assistant football coach.
+- **Mr. Jeffrey Cunningham** — funny, down-to-earth, and a fantastic teacher who also runs a driver's ed school (and helped me pass my driving exam on the very first try).
+- **Mr. Tobias Jenifer** — energetic, kind, approachable, and genuinely helpful in health class and beyond.
+- **Mr. Donald Scopel** — an awesome, genuinely great teacher.
+- **Ms. Lauren Helm** — warmhearted, encouraging, and active in the Fellowship of Christian Athletes (FCA).
+- **Mr. Nathan Orlandi** — thank you for leading the Fellowship of Christian Athletes (FCA) while I was at Huntingtown High School.
+- **Ms. Danielle Kirchhofer** — gentle and supportive during after-school hours when my illness forced me to miss so many days of school.
+- **Ms. Kelly McLaughlin** — consistently gracious and kind.
+- **Ms. Tara Enright** — always upbeat and friendly, brightening the halls with a warm hello.
+- **Mr. Jayme Pieretti** (Core Lead Social Studies), **Ms. Rachael Ulmer** (Core Lead), **Ms. Hailey Davis**, **Ms. Rachel Dove**, and **Ms. Julie Womer** (Special Education, who was so encouraging while I was math tutoring) — dedicated, kindhearted educators I am truly grateful for.
+
+*Administration, Counseling, Library & School Staff*
+- **Ms. Beth Morton** (Principal) — genuinely compassionate and deeply caring, stepping up to help me when I was struggling in school.
+- **Dr. Robert Lawrence** (Assistant Principal) — steadfast, welcoming, and deeply supportive.
+- **Mr. Larry Butler** (retired administrator) — truly such a blessing, always generous with his time and sharing long, meaningful conversations with me, especially during our senior trip to Hersheypark.
+- **Mr. VaShawne Gross** (Activities Director) — funny, upbeat, and warmhearted, helping out with the Fellowship of Christian Athletes (FCA) and always making a point to say hello.
+- **Ms. Danielle Phelps** and **Ms. Michelle Hoffman** (School Counselors) and **Ms. Jessica Bly** (School Nurse) — compassionate, patient, and endlessly helpful when I needed support most.
+- **Mrs. Rachael Younkers** (School Librarian) — genuinely kind, unfailingly gracious, gentle, and welcoming in the library.
+- **Mrs. Teresa Hurley** (former Assistant Librarian) — genuinely kind, warm, gentle, and welcoming in the library.
+- **Mr. Ellis Taylor** (Guidance Secretary) — genuinely one of the sharpest, most remarkable people I know, a wonderful friend, and endlessly thoughtful.
+- **Ms. Denise Davis** (Instructional Assistant, a dear friend of my mom) and **Ms. Nadine Garrett** (Secretary, who worked alongside my mom in the main office) — endlessly funny, big-hearted, and wonderful to be around.
+- **Mrs. Veronica Balazs** (Instructional Assistant – Special Education) and **Ms. Sharon Seger** (Secretary) — consistently warm, friendly, and kind.
+- **Mr. John Greever** and **Ms. Teresa Watson** (Safety Advocates) — dependable, welcoming, and always quick to greet me warmly.
+- **Mr. Otis Brooks** (Building Services Manager) — upbeat, genuinely funny, and always kind enough to stop and say hello.
+- **Ms. Gail O'Dell** (Cafeteria Manager) — always warmhearted and kind to me in the cafeteria.
+
+*High School Friends & Classmates*
+- **Allen**, **Clay**, **Ruby**, **Aiden**, all three **Connors**, **Alyssa**, **Robee**, **Max**, both **Daniels**, both **Andrews**, **Noah**, both **Alexes**, **Xavier**, **Rhys**, **Rylan**, **Emily**, **Aidan**, **Jaden**, **Nolan**, **Sophia**, **Courtney**, **Isabella**, **Sarah**, **Caleb**, **Vee**, **Wyatt**, **Justin**, **Ryan**, and everyone else in my AP Literature, AP Calculus, Calculus 3, AP European History, AP Statistics, AP Psychology, and Computer Science classes — thank you all for your kindness, humor, and friendship.
+
+### Windy Hill Middle School
+- **Mr. Keith Hedger** — super kind and wonderful history teacher who helped me so much in middle school.
+- **Mrs. Joey Miranian** — a genuinely wonderful, caring teacher at Windy Hill Middle School.
+- **Mrs. Tracy Greenwell** — an amazing math teacher and Windy Hill Middle School MATHCOUNTS coach.
+- **Middle School Friends:** **Noah**, **Grayson**, and **Austin** — thank you for being such awesome friends.
+
+### Sunderland Elementary School
+- **Mrs. Dorothy Schenk** (retired, Sunderland Elementary School) — my wonderful first-grade teacher who retired after my first-grade year and gave me a "big book" encyclopedia as a gift from the class.
+- **Mrs. Debra Walton** (Sunderland Elementary School) — my wonderful second-grade English teacher.
+- **Ms. Amy Williams** and **Ms. Stevens** (Sunderland Elementary School) — my third-grade teachers; thank you both for teaching and supporting me.
+- **Mr. Dave Walton** — directed the elementary school plays, including *Beauty and the Beast*.
+- **Mrs. Bylan**, **Mrs. Ellis**, and **Mrs. Ostenso** — thank you all for helping me mature.
+- **Mrs. Melissa Sydnor** and **Mrs. Theresa Young** (Sunderland Elementary School SMECO Elementary Mathematics Challenge coaches) — thank you both for coaching and running those awesome elementary math challenges!
+- **Elementary School Friends:** **Connor**, **Carsten**, **Jack**, and **Caleb** — thank you for being such great friends.
+
+---
+
+### Scripture Copyright & Open-Source License Exclusion
+
+Scripture quotations taken from *The Holy Bible, New International Version® NIV®* Copyright © 1973, 1978, 1984, 2011 by Biblica, Inc. Used with permission. All rights reserved worldwide.
+
+**DISCLAIMER: License Scope:** Any open-source license (such as the MIT License) applied to this repository covers only the original code and documentation authored for this project. All NIV® Scripture quotations are excluded from the open-source license and remain the copyrighted property of Biblica, Inc.
+
+---
+
+### Related Repository Documents
+- [README.md](README.md) — **Jubilee (`jubilee_ai` v1.0.0)** overview, quickstart, verified live NVIDIA A100/H100/L4 silicon scorecard, and Acknowledgments.
+- [WHITEPAPER.md](WHITEPAPER.md) — Complete formal and empirical technical whitepaper (`10` Lean 4.36.0 modules, Maxwell Unification, 15-Breaker audit, and honest v2.0 boundaries).
+- [AGENCY_BRIEF.md](AGENCY_BRIEF.md) — 1-page executive technical brief for safety, verification, and systems evaluators.
+- [ARCHITECTURE.md](ARCHITECTURE.md) — 5-plane system diagram and 1:1 code-to-theorem & live-receipt traceability map.
+- [DEPLOYMENT_SECURITY.md](DEPLOYMENT_SECURITY.md) — Mandatory NVIDIA MIG / physical hardware isolation rules and impossibility walls.
+- [Mizpah Upstream Repository](https://github.com/ThaddeusHolston/mizpah) — Earlier Mizpah framework foundations and upstream continual-learning analysis.

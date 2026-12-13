@@ -1,0 +1,73 @@
+{
+  "MW_E4_5lazy_int64_cuda": {
+    "cpu_kulisch_est_latency_ms": 8109.11,
+    "cuda_event_latency_ms": 16.7055,
+    "execution_scope": "SINGLE_GPU_SIMULATED_TP8_NO_NCCL",
+    "kulisch_check_regimes": [
+      "1e12_cancel",
+      "1e-18_tiny",
+      "1.4e-45_subnormal",
+      "normal"
+    ],
+    "mismatches_vs_320bit_kulisch_64k": 0,
+    "native_fp32_sum_cuda_ms": 0.0983,
+    "nccl_wire_bytes_overhead_vs_bf16_x": 20.0,
+    "passed": true,
+    "perm_mismatches_across_16_perms_x_144m": 0,
+    "positive_control_unpinned_bf16_mismatches": 916483,
+    "slowdown_vs_native_fp32_sum_x": 169.94,
+    "speedup_vs_cpu_kulisch_x": 485.4,
+    "tp_elements": 1445888,
+    "tp_leaves": 8
+  },
+  "SR47_live_silicon_tests": {
+    "c1": {
+      "control_bitwise_mismatches": 32,
+      "control_failed": true,
+      "cpu_numpy_ref_mismatches": 0,
+      "cuda_pinned_gemm_mismatches": 0,
+      "execution_backend": "LIVE_CUDA_TRITON_SPLITK1_BF16_GEMM_AND_CPU_NUMPY_REF",
+      "pinned_bitwise_mismatches": 0,
+      "status": "PASS"
+    },
+    "c4": {
+      "control_failed": true,
+      "execution_backend": "CPU_PYTHON_INTERLEAVING_SIMULATION",
+      "status": "PASS",
+      "three_slot": {
+        "interleavings": 2000,
+        "mixed_epoch_reads": 0,
+        "n_slots": 3,
+        "poisoned_reads": 0,
+        "restage_obstructions": 0,
+        "total_canary_reclaims": 10983,
+        "total_reader_word_checks": 183097,
+        "total_writer_commits": 10983
+      },
+      "two_slot_obstructions": 2000
+    },
+    "c6": {
+      "chain_valid_all": true,
+      "clean_recoveries": 200,
+      "control_cycles": 32,
+      "control_failed": true,
+      "control_torn_states": 30,
+      "epoch_monotonic_all": true,
+      "inflight_temp_or_wal_interrupts": 47,
+      "kill_mechanism": "POSIX_SIGKILL",
+      "lost_committed_txns": 0,
+      "post_recovery_clean_all": true,
+      "protocol": "LIVE_SUBPROCESS_SIGKILL_WAL_C6",
+      "status": "PASS",
+      "temp_cleanup_ok": true,
+      "tombstones_intact_all": true,
+      "torn_states": 0,
+      "total_cuts": 200,
+      "total_txns_advanced": 200,
+      "uncommitted_leaks": 0
+    }
+  },
+  "all_kill_bars_passed": true,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "wall_clock_sec": 6.81
+}

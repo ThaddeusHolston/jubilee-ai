@@ -1,0 +1,162 @@
+name: Jubilee AI CI & Release Hygiene
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "boss6_open_source_engine/**"
+      - "src/**"
+      - "tests/**"
+      - "lean/**"
+      - "LemmaCPlusVerified.lean"
+      - "lean-toolchain"
+      - "pyproject.toml"
+      - "MANIFEST.in"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-test-and-package:
+    name: Python ${{ matrix.python-version }} (Offline Tests + -O + Build + Twine + Wheel/Sdist Smoke)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package root (standalone repo or monorepo subdir)
+        id: pkg
+        shell: bash
+        run: |
+          if [ -f pyproject.toml ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f boss6_open_source_engine/pyproject.toml ]; then
+            echo "dir=boss6_open_source_engine" >> "$GITHUB_OUTPUT"
+          else
+            echo "Could not locate jubilee-ai pyproject.toml" >&2
+            exit 1
+          fi
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install minimal runtime & packaging tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "numpy>=1.24.0" "build>=1.2.2" "twine>=6.1.0" "tomli>=2.0.1; python_version < '3.11'"
+
+      - name: Run full offline unit & contract test suite (normal and python -O)
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python -B -m unittest discover -s tests -v
+          python -B -O -m unittest discover -s tests -v
+
+      - name: Run CLI offline verification and fail-closed NEG_01..NEG_08 auditor
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        env:
+          PYTHONPATH: src
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          CI_TMP="$(mktemp -d)"
+          trap 'rm -rf "$CI_TMP"' EXIT
+          python -B -m jubilee_ai.cli audit
+          python -B -m jubilee_ai.cli verify --out "$CI_TMP/verify.json" --manifest-out "$CI_TMP/manifest.json"
+          # Omitting external --manifest MUST fail closed (exit 1)!
+          if python -B -m jubilee_ai.cli audit --receipt "$CI_TMP/verify.json"; then
+            echo "ERROR: audit unexpectedly accepted receipt without external --manifest!" >&2
+            exit 1
+          fi
+          python -B -m jubilee_ai.cli audit --receipt "$CI_TMP/verify.json" --manifest "$CI_TMP/manifest.json"
+          python -B -m jubilee_ai.cli demo
+
+      - name: Clean & build fresh sdist and wheel (PEP 517)
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        run: |
+          rm -rf dist build
+          python -m build --sdist --wheel --outdir dist
+
+      - name: Validate distribution metadata with twine check --strict
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        run: |
+          twine check --strict dist/*
+
+      - name: Clean virtualenv wheel install & sdist smoke verification (K-S3)
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        shell: bash
+        run: |
+          SMOKE_TMP="$(mktemp -d)"
+          trap 'rm -rf "$SMOKE_TMP"' EXIT
+          python -m venv "$SMOKE_TMP/wheel-venv"
+          "$SMOKE_TMP/wheel-venv/bin/python" -m pip install --upgrade pip
+          "$SMOKE_TMP/wheel-venv/bin/python" -m pip install dist/jubilee_ai-*.whl "tomli>=2.0.1; python_version < '3.11'"
+          # Confirm wheel resolves from site-packages (NOT shadowed by src/) and excludes cathedral_cl
+          "$SMOKE_TMP/wheel-venv/bin/python" -c "import importlib.util, jubilee_ai; assert jubilee_ai.__version__ == '1.0.0'; assert 'site-packages' in str(jubilee_ai.__file__), jubilee_ai.__file__; assert importlib.util.find_spec('cathedral_cl') is None, 'cathedral_cl shim must not pollute PyPI wheel'"
+          "$SMOKE_TMP/wheel-venv/bin/jubilee" verify --out "$SMOKE_TMP/wheel_verify.json" --manifest-out "$SMOKE_TMP/wheel_manifest.json"
+          "$SMOKE_TMP/wheel-venv/bin/jubilee-ai" audit --receipt "$SMOKE_TMP/wheel_verify.json" --manifest "$SMOKE_TMP/wheel_manifest.json"
+          "$SMOKE_TMP/wheel-venv/bin/jubilee" audit
+          "$SMOKE_TMP/wheel-venv/bin/jubilee" demo
+          # Run full test suite against the INSTALLED WHEEL (without src/ shadowing!)
+          JUBILEE_TEST_INSTALLED=1 "$SMOKE_TMP/wheel-venv/bin/python" -B -m unittest discover -s tests -v
+          # Verify freshly built sdist contains all Lean proofs and passes release & hardening checks
+          mkdir -p "$SMOKE_TMP/sdist"
+          tar -xzf dist/jubilee_ai-*.tar.gz -C "$SMOKE_TMP/sdist"
+          SDIST_DIR="$(find "$SMOKE_TMP/sdist" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+          (cd "$SDIST_DIR" && "$SMOKE_TMP/wheel-venv/bin/python" -B -m unittest tests.test_adversarial_redteam_hardening tests.test_maxwell_mw_e4 tests.test_sr47_certification_and_release -v)
+
+  lean4-formal-verification:
+    name: Lean 4.36.0 Standalone Kernel Verification (Zero sorry / Zero Custom Axioms)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package root
+        id: pkg
+        shell: bash
+        run: |
+          if [ -f pyproject.toml ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f boss6_open_source_engine/pyproject.toml ]; then
+            echo "dir=boss6_open_source_engine" >> "$GITHUB_OUTPUT"
+          else
+            exit 1
+          fi
+
+      - name: Install Lean 4.36.0 via elan
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        shell: bash
+        run: |
+          TOOLCHAIN="$(tr -d '\r\n' < lean-toolchain)"
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Kernel-check standalone Lean 4.36.0 proofs (-DwarningAsError=true)
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        shell: bash
+        run: |
+          lean --version
+          for f in \
+            lean/SR47SiliconCertification.lean \
+            lean/MaxwellUnificationKernel.lean \
+            lean/JubileeV1Capstone.lean \
+            lean/OursGDeepGenerativeVerified.lean \
+            lean/JubileeAlgebraicArmor.lean \
+            lean/JubileeUnificationM1M5.lean; do
+            echo "=== Checking $f ==="
+            lean -DwarningAsError=true "$f"
+          done

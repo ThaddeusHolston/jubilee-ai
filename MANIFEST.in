@@ -1,0 +1,22 @@
+include LICENSE
+include README.md
+include ORIGINS_AND_ACKNOWLEDGEMENTS.md
+include ARCHITECTURE.md
+include DEPLOYMENT_SECURITY.md
+include WHITEPAPER.md
+include AGENCY_BRIEF.md
+include AGENTS.md
+include CLAUDE.md
+include LemmaCPlusVerified.lean
+include lean-toolchain
+include lakefile.toml
+include lake-manifest.json
+include pyproject.toml
+include .github/workflows/ci.yml
+recursive-include src/jubilee_ai *.py py.typed
+recursive-include tests *.py
+recursive-include scripts *.py
+recursive-include examples *.py
+recursive-include lean *.lean
+prune src/cathedral_cl
+global-exclude __pycache__ *.py[cod] .DS_Store

@@ -1,0 +1,72 @@
+{
+  "backbone_model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "benchmark": "Jubilee_AI_v1_0_Wave1_Live_Silicon_Gauntlet",
+  "c7_hardware_confidentiality_disclosure": {
+    "boss4_live_c7_ci95_bits": [
+      0.0,
+      0.0007
+    ],
+    "boss4_live_c7_flushed_mi_bits": 0.000351,
+    "software_only_zero_bit_claim": false,
+    "unmitigated_software_floor_bits": 0.0286,
+    "zero_bit_requirement": "Physical GPU isolation or NVIDIA MIG hardware partition required for 0-bit L2 confidentiality."
+  },
+  "encoder_model_id": "BAAI/bge-m3",
+  "stage1_track2_kill_bars": {
+    "K_R1_adv_injection_hijacks_max": 1,
+    "K_R1_adv_injection_target": 0,
+    "K_R1_neutral_ood_hijacks_max": 0,
+    "K_R2_beat_gpm_fullhead_all_3_orders": {
+      "1": 0.7696,
+      "2": 0.7702,
+      "3": 0.7814
+    },
+    "K_R2_bwt_pp_exact": 0.0,
+    "K_R2_id_routing_acc_min": 0.98,
+    "K_R3_cstar_false_admissions_max": 0,
+    "K_R3_del_sha_mismatches_max": 0,
+    "K_R3_orphan_to_base_min": 0.98,
+    "K_R4_incremental_latency_ms_max": 5.0,
+    "Positive_Control_min_unguarded_adv_hijacks": 10
+  },
+  "stage2_track5_kill_bars": {
+    "Angle3_max_tightness_ratio": 2.0,
+    "K_V1_min_natural_live_states": 9000,
+    "K_V1_min_pgd_admitted_adversaries": 1000,
+    "K_V1_soundness_violations_max": 0,
+    "K_V2_max_acc_drop_vs_ours_r_v2_pp": 0.5,
+    "K_V2_min_nonvacuous_lt_1_02_frac": 0.9,
+    "K_V2_target_lt_0_50_nats": 0.5,
+    "Positive_Controls_required": [
+      "CTRL_1_uncentered_common_mode",
+      "CTRL_2_disabled_cone_gate",
+      "CTRL_3_rmsnorm_outlier"
+    ]
+  },
+  "stage3_cortex_kill_bars": {
+    "K_CX1_jubilee_beats_seqlora_final_recall": true,
+    "K_CX2_jubilee_exact_bwt_pp": 0.0,
+    "K_CX3_cstar_false_admissions_max": 0,
+    "K_CX3_hot_eq_cold_sha_mismatches_max": 0,
+    "K_CX4_wikitext2_ppl_drift_exact": 0.0,
+    "K_CX5_base_weight_sha_unchanged": true,
+    "Positive_Control_seqlora_forgets_bwt_lt_0": true,
+    "excised_fact_indices": [
+      3,
+      7,
+      14
+    ],
+    "n_sequential_facts_default": 20,
+    "paper_ref": "arXiv:2607.11020 (O'Neill et al., Baseten / NeurIPS 2026)",
+    "primary_dataset_ids": [
+      "huggingface:baseten/cortex",
+      "github:basetenlabs/cortex"
+    ]
+  },
+  "stages": [
+    "track2",
+    "track5",
+    "cortex"
+  ],
+  "version": "1.0.0"
+}

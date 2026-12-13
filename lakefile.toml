@@ -1,0 +1,28 @@
+name = "JubileeAI"
+version = "1.0.0"
+defaultTargets = ["LemmaCPlusVerified", "JubileeLean"]
+
+[[require]]
+name = "mathlib"
+git = "https://github.com/leanprover-community/mathlib4"
+rev = "v4.36.0"
+
+[[lean_lib]]
+name = "LemmaCPlusVerified"
+allowNonModules = true
+
+[[lean_lib]]
+name = "JubileeLean"
+srcDir = "lean"
+roots = [
+  "OursGDeepGenerativeVerified",
+  "Track2OwnRouteV3Verified",
+  "Track3NonOrthogonalComposition",
+  "LifelongJubileeTrack4",
+  "SR47SiliconCertification",
+  "MaxwellUnificationKernel",
+  "JubileeV1Capstone",
+  "JubileeAlgebraicArmor",
+  "JubileeUnificationM1M5",
+]
+allowNonModules = true

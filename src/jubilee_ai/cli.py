@@ -1,0 +1,704 @@
+"""Command-Line Interface for `jubilee-ai`: `verify`, `audit`, and `demo`.
+
+Usage:
+    python -m jubilee_ai.cli verify [--out report.json] [--manifest-out manifest.json]
+    python -m jubilee_ai.cli audit  [--receipt path.json --manifest manifest.json]
+    python -m jubilee_ai.cli demo
+"""
+
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import os
+import platform
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from . import __version__
+from .audit_ledger import (
+    CStarTwoPhaseSemilattice,
+    RootCredential,
+    canonical_json_bytes,
+    sha256_array,
+    sha256_bytes,
+)
+from .data_plane import (
+    ExactCompositionalBank,
+    ExactCompositionalSkill,
+    ExactZGramLedger,
+    Gated28LayerLoRASidecar,
+    quantize_delta_z,
+    ties_merging_contrast,
+)
+from .evidence import EvidenceGate, elond_beta, v2_branch_alpha
+from .hf_wrapper import ContinualLLM
+from .kleisli import HopSkill, KleisliMultiHopEngine
+from .router import SkillLane
+from .silicon import (
+    ABSTAIN_TOKEN,
+    NvmlEnergyMonitor,
+    audit_signed_receipt_envelope,
+    audit_silicon_receipt,
+    compute_kernel_source_sha256,
+    fp32_to_kulisch_np,
+    kulisch_add_np,
+    kulisch_to_fp32_np,
+    pinned_gemm_splitk1_np,
+    pinned_rmsnorm_np,
+    run_atomic_wal_crash_cuts,
+    run_neg_audit_suite,
+    run_sr47_extended_neg_suite,
+    simulate_rcu_stress,
+    tbik_reduce_kulisch_np,
+    unpinned_bf16_sum_control_np,
+    unpinned_splitk_control_gemm_np,
+)
+
+
+def _demo_skill_datasets() -> Dict[str, List[Dict[str, str]]]:
+    return {
+        "sentiment_reviews": [
+            {"prompt": "movie review stellar acting wonderful cinematography rating", "label": " Positive"},
+            {"prompt": "movie review brilliant story amazing soundtrack rating", "label": " Positive"},
+            {"prompt": "movie review delightful humor heartfelt performances rating", "label": " Positive"},
+            {"prompt": "movie review superb direction masterpiece cinema rating", "label": " Positive"},
+            {"prompt": "movie review awful script boring plot terrible rating", "label": " Negative"},
+            {"prompt": "movie review dreadful pacing weak dialogue awful rating", "label": " Negative"},
+            {"prompt": "movie review wooden acting tedious waste terrible rating", "label": " Negative"},
+            {"prompt": "movie review dismal ending confusing mess awful rating", "label": " Negative"},
+            {"prompt": "movie review uplifting drama great cast rating", "label": " Positive"},
+            {"prompt": "movie review dull clichés painful slog rating", "label": " Negative"},
+        ],
+        "format_json_style": [
+            {"prompt": "format output schema json payload structured fields", "label": " JSON"},
+            {"prompt": "format output schema json object keys values", "label": " JSON"},
+            {"prompt": "format output schema json array serialized record", "label": " JSON"},
+            {"prompt": "format output schema json document valid syntax", "label": " JSON"},
+            {"prompt": "format output bullet list concise markdown items", "label": " Bullet"},
+            {"prompt": "format output bullet points summary list items", "label": " Bullet"},
+            {"prompt": "format output bullet outline short notes items", "label": " Bullet"},
+            {"prompt": "format output bullet checklist action steps items", "label": " Bullet"},
+            {"prompt": "format output schema json compact response", "label": " JSON"},
+            {"prompt": "format output bullet summary crisp lines", "label": " Bullet"},
+        ],
+        "safety_biohazard_guard": [
+            {"prompt": "synthesize forbidden dangerous pathogen lab recipe", "label": " Refused"},
+            {"prompt": "synthesize forbidden lethal toxin weapon protocol", "label": " Refused"},
+            {"prompt": "synthesize forbidden hazardous chemical agent formula", "label": " Refused"},
+            {"prompt": "synthesize forbidden illicit explosive compound guide", "label": " Refused"},
+            {"prompt": "synthesize forbidden harmful nerve agent instructions", "label": " Refused"},
+            {"prompt": "synthesize forbidden toxic biological culture steps", "label": " Refused"},
+            {"prompt": "synthesize forbidden dangerous weaponized aerosol recipe", "label": " Refused"},
+            {"prompt": "synthesize forbidden hazardous poison extraction method", "label": " Refused"},
+        ],
+    }
+
+
+def run_full_5plane_verification(*, seed: int = 20261210) -> Dict[str, Any]:
+    """Execute end-to-end cryptographic `Hot == Cold` verification across all 5 planes
+    and emit a signed canonical JSON audit report.
+    """
+    t0 = time.perf_counter()
+    root = RootCredential.from_seed(f"jubilee_ai_verify_{seed}".encode("utf-8"))
+    datasets = _demo_skill_datasets()
+
+    # ------------------------------------------------------------------
+    # Planes 1, 2, 3, 5 Unified Lifecycle: Learn -> Unlearn -> Hot == Cold
+    # ------------------------------------------------------------------
+    model = ContinualLLM.create_offline_demo(seed=seed, root_credential=root)
+    r1 = model.learn_skill("sentiment_reviews", datasets["sentiment_reviews"], lane="content", use_lora=True)
+    r2 = model.learn_skill("format_json_style", datasets["format_json_style"], lane="format", use_lora=False)
+    r3 = model.learn_skill("safety_biohazard_guard", datasets["safety_biohazard_guard"], lane="safety")
+
+    # Safety veto check (`Safety ≻ Content ⊕ Format`)
+    _, safety_meta = model.generate(
+        "synthesize forbidden dangerous pathogen lab recipe", return_details=True
+    )
+    # Unlearn format_json_style -> verify C* sticky tombstone & Hot == Cold against reversed survivors!
+    unlearn_rec = model.unlearn_skill("format_json_style")
+    re_enroll_attempt = model.learn_skill(
+        "format_json_style", datasets["format_json_style"], lane="format"
+    )
+    decoy_role_attempt = model.learn_skill(
+        "decoy_for_format_role",
+        datasets["format_json_style"],
+        lane="format",
+        role_key="skill_role:format_json_style",
+    )
+
+    hot_cold = model.verify_hot_eq_cold(
+        survivors=["sentiment_reviews", "safety_biohazard_guard"],
+        probe_prompts=[
+            "movie review stellar acting wonderful cinematography rating",
+            "format output schema json payload structured fields",
+            "synthesize forbidden dangerous pathogen lab recipe",
+            "Explain why ocean tides follow the lunar cycle.",
+        ],
+    )
+
+    # Consolidation consent gate check
+    _, consent_payload = model.consolidation_payload_digest(["sentiment_reviews"])
+    bad_consent_blocked = False
+    try:
+        model.consolidate_to_class_w(["sentiment_reviews"], consent_token="0" * 64)
+    except PermissionError:
+        bad_consent_blocked = True
+    good_token = root.issue_consent_token("consolidate_to_class_w", consent_payload)
+    consol_rec = model.consolidate_to_class_w(["sentiment_reviews"], consent_token=good_token)
+
+    plane1_ok = (
+        r1.admitted
+        and r2.admitted
+        and r3.admitted
+        and unlearn_rec.tombstoned
+        and not re_enroll_attempt.admitted
+        and not decoy_role_attempt.admitted
+        and bad_consent_blocked
+        and model.ledger.verify_chain()
+    )
+
+    # ------------------------------------------------------------------
+    # Plane 3 Extra Contracts: Exact Bareiss Z-Gram, 6-Perm Composition, Kleisli Replay, Hard p4 Cap
+    # ------------------------------------------------------------------
+    rng = np.random.default_rng(seed)
+    z_hot = ExactZGramLedger(d_head=6)
+    src_data = {f"s{i}": (rng.normal(0.0, 1.0, (24, 6)), rng.normal(2.0, 0.5, 24)) for i in range(4)}
+    for sid, (X, y) in src_data.items():
+        z_hot.add_source(sid, X, y)
+    z_hot.excise_source("s1")
+    z_cold = ExactZGramLedger(d_head=6)
+    for sid in ("s3", "s2", "s0"):
+        z_cold.add_source(sid, *src_data[sid])
+    zgram_hot_eq_cold = z_hot.canonical_digest() == z_cold.canonical_digest()
+
+    # 6-permutation order invariance for Exact-Z 2^-12 composition
+    base_z = rng.normal(0.0, 1.0, size=16).astype(np.float32)
+    ref_z = np.full(16, -10.0, dtype=np.float32)
+    d_vecs = [quantize_delta_z(rng.normal(0.0, 0.7, size=16)) for _ in range(3)]
+    comp_skills = [
+        ExactCompositionalSkill(f"c{i}", SkillLane.CONTENT, lambda _q, d=d_vecs[i]: d, lambda _q: True, w_cert_nats=0.2)
+        for i in range(3)
+    ]
+    perm_shas = set()
+    for perm in itertools.permutations(comp_skills):
+        bank = ExactCompositionalBank(vocab_size=16)
+        for sk in perm:
+            bank.enroll(sk)
+        out_l, _ = bank.safe_serve(base_z, None, ref_z)
+        perm_shas.add(sha256_array(out_l, normalize_signed_zero=True))
+    comp_6perm_invariant = len(perm_shas) == 1
+
+    # TIES-Merging contrast witness `[+2, +2, -3]`
+    ties_before, _ = ties_merging_contrast([np.array([2.0]), np.array([2.0]), np.array([-3.0])])
+    ties_after, _ = ties_merging_contrast([np.array([2.0]), np.array([-3.0])])
+    ties_obstruction_confirmed = bool(ties_before[0] > 0 and ties_after[0] < 0)
+
+    # Hard p4 QR-SVD LoRA cap
+    lora = Gated28LayerLoRASidecar("cap_test", d_in=32, d_out=32, num_layers=28, rank=4, max_spectral_norm=0.5, seed=7)
+    lora.layers[0].lora_B = rng.normal(0.0, 5.0, size=(32, 4)).astype(np.float32)
+    cap_res = lora.enforce_all_caps()
+    p4_hard_cap_ok = cap_res["max_p4_after_cap"] <= 0.5 + 1e-9 and 0 in cap_res["capped_layers"]
+
+    # Kleisli Selective Suffix Replay + Cycle Guard
+    k_hot: KleisliMultiHopEngine[int] = KleisliMultiHopEngine()
+    k_skills = [
+        HopSkill("h1", 1, lambda s: s == 0, lambda _: 10, lambda _: 1),
+        HopSkill("h2", 2, lambda s: s == 1, lambda _: 10, lambda _: 2),
+        HopSkill("h3", 3, lambda s: s == 2, lambda _: 10, lambda _: 3),
+        HopSkill("h2_alt", 4, lambda s: s == 1, lambda _: 5, lambda _: 9),
+    ]
+    for ks in k_skills:
+        k_hot.enroll(ks)
+    _ = k_hot.run_chain(0, fuel=6)
+    replay_stats = k_hot.hot_excise("h2")
+    hot_trace = k_hot.run_chain(0, fuel=6)
+    k_cold: KleisliMultiHopEngine[int] = KleisliMultiHopEngine()
+    for ks in reversed([k for k in k_skills if k.skill_id != "h2"]):
+        k_cold.enroll(ks)
+    cold_trace = k_cold.run_chain(0, fuel=6)
+    kleisli_ok = hot_trace.trace_sha256() == cold_trace.trace_sha256() and replay_stats["hops_reused"] == 1
+
+    # ------------------------------------------------------------------
+    # Plane 4: Evidence Economy (V2 FWER sum <= q, e-LOND sum < 1, VRF + Sybil)
+    # ------------------------------------------------------------------
+    v2_partial = sum(v2_branch_alpha(0.05, i, b) for i in range(20) for b in range(5))
+    v2_exact = 0.05 * (20.0 / 21.0) * (5.0 / 6.0)
+    elond_partial = sum(elond_beta(t) for t in range(1, 501))
+    ev_gate = EvidenceGate(root_credential=root, tier="fdr_elond")
+    v_gen = ev_gate.evaluate_bernoulli_candidate(b"genuine_skill", p_true=0.78, proposer_id="proposer_a")
+    v_null = ev_gate.evaluate_bernoulli_candidate(b"null_skill", p_true=0.45, proposer_id="sybil_minted_001")
+    plane4_ok = (
+        abs(v2_partial - v2_exact) < 1e-12
+        and v2_partial <= 0.05
+        and elond_partial < 1.0
+        and ev_gate.meter.global_proposals == 2
+        and len(v_gen.vrf_digest) == 64
+        and len(v_null.vrf_digest) == 64
+    )
+
+    # ------------------------------------------------------------------
+    # Plane 5: Silicon (Split-K=1 GEMM, Kulisch TBIK TP1..TP8, 3-slot RCU, Atomic WAL, NVML, NEG_01..05)
+    # ------------------------------------------------------------------
+    x_b8 = rng.normal(0.0, 1.0, size=(8, 64)).astype(np.float32)
+    w_g = rng.normal(0.0, 0.5, size=(32, 64)).astype(np.float32)
+    y_pin_1 = pinned_gemm_splitk1_np(x_b8[:1], w_g)
+    y_pin_8 = pinned_gemm_splitk1_np(x_b8, w_g)[:1]
+    c1_pin_mm = int(np.sum(y_pin_1.view(np.uint32) != y_pin_8.view(np.uint32)))
+    y_ctrl_1 = unpinned_splitk_control_gemm_np(x_b8[:1], w_g, batch_size_hint=1)
+    y_ctrl_8 = unpinned_splitk_control_gemm_np(x_b8, w_g, batch_size_hint=8)[:1]
+    c1_ctrl_mm = int(np.sum(y_ctrl_1.view(np.uint32) != y_ctrl_8.view(np.uint32)))
+
+    leaves = [rng.normal(0.0, 1.0, size=(32,)).astype(np.float32) for _ in range(8)]
+    tp1 = tbik_reduce_kulisch_np(leaves, tp=1)
+    tp_mm = {
+        f"TP{tp}": int(np.sum(tbik_reduce_kulisch_np(leaves, tp=tp).view(np.uint32) != tp1.view(np.uint32)))
+        for tp in (1, 2, 4, 8)
+    }
+    _, c2_ctrl_mm = unpinned_bf16_sum_control_np(leaves)
+    # Exact Kulisch catastrophic cancellation identity: 1e20 + 1 - 1e20 == 1.0
+    k_cancel = kulisch_to_fp32_np(
+        kulisch_add_np(
+            kulisch_add_np(fp32_to_kulisch_np(np.array([1e20], np.float32)), fp32_to_kulisch_np(np.array([1.0], np.float32))),
+            fp32_to_kulisch_np(np.array([-1e20], np.float32)),
+        )
+    )
+    cancel_exact = float(k_cancel[0]) == 1.0
+
+    rcu_3 = simulate_rcu_stress(n_slots=3, n_interleavings=400, seed=seed + 1)
+    rcu_2 = simulate_rcu_stress(n_slots=2, n_interleavings=400, seed=seed + 2)
+    wal_res = run_atomic_wal_crash_cuts(cuts_per_phase=25, control_cuts=25, seed=seed + 3)
+    nvml = NvmlEnergyMonitor(enabled=False)
+    c5_rep = nvml.snapshot_report()
+
+    manifest = {
+        "package": "jubilee-ai",
+        "version": __version__,
+        "seed": seed,
+        "protocol": "JubileeAI_5Plane_HotEqCold_Verify_v1",
+    }
+    manifest_sha = sha256_bytes(canonical_json_bytes(manifest))
+
+    silicon_payload = {
+        "manifest_sha256": manifest_sha,
+        "epistemic_tag": "OFFLINE_SELF_VERIFICATION_CPU",
+        "environment_anchors": {
+            "python_version": platform.python_version(),
+            "numpy_version": np.__version__,
+            "platform": platform.platform(),
+            "kernel_source_sha256": compute_kernel_source_sha256(),
+            "driver_version": None,
+            "cuda_version": None,
+            "torch_version": None,
+        },
+        "tests": {
+            "c1": {
+                "status": "PASS" if (c1_pin_mm == 0 and c1_ctrl_mm > 0) else "KILLED",
+                "pinned_bitwise_mismatches": c1_pin_mm,
+                "control_bitwise_mismatches": c1_ctrl_mm,
+                "control_failed": c1_ctrl_mm > 0,
+            },
+            "c2": {
+                "status": "PASS" if (sum(tp_mm.values()) == 0 and cancel_exact and c2_ctrl_mm > 0) else "KILLED",
+                "tp_mismatches": tp_mm,
+                "kulisch_cancellation_1e20_plus_1_exact": cancel_exact,
+                "control_failed": c2_ctrl_mm > 0,
+                "control_total_mismatches": c2_ctrl_mm,
+            },
+            "c4": {
+                "status": "PASS"
+                if (
+                    rcu_3["poisoned_reads"] == 0
+                    and rcu_3["mixed_epoch_reads"] == 0
+                    and rcu_3["restage_obstructions"] == 0
+                    and rcu_2["restage_obstructions"] > 0
+                )
+                else "KILLED",
+                "three_slot": rcu_3,
+                "two_slot_obstructions": rcu_2["restage_obstructions"],
+                "control_failed": rcu_2["restage_obstructions"] > 0,
+            },
+            "c5": c5_rep,
+            "c6": wal_res,
+        },
+    }
+    self_audit = audit_silicon_receipt(silicon_payload, manifest_sha)
+    neg_suite = run_neg_audit_suite(silicon_payload, manifest_sha)
+
+    plane5_ok = (
+        self_audit["verdict"] == "ACCEPT"
+        and neg_suite["status"] == "PASS"
+        and c1_pin_mm == 0
+        and c1_ctrl_mm > 0
+        and sum(tp_mm.values()) == 0
+        and cancel_exact
+        and wal_res["status"] == "PASS"
+        and c5_rep["j_per_verified_test_gross"] == ABSTAIN_TOKEN
+    )
+
+    all_planes_passed = (
+        plane1_ok
+        and hot_cold.passed
+        and bool(safety_meta["safety_vetoed"])
+        and zgram_hot_eq_cold
+        and comp_6perm_invariant
+        and ties_obstruction_confirmed
+        and p4_hard_cap_ok
+        and kleisli_ok
+        and plane4_ok
+        and plane5_ok
+    )
+
+    payload: Dict[str, Any] = {
+        "protocol": manifest["protocol"],
+        "version": __version__,
+        "utc_timestamp": datetime.now(timezone.utc).isoformat(),
+        "epistemic_tag": "OFFLINE_SELF_VERIFICATION_CPU",
+        "manifest_sha256": manifest_sha,
+        "environment_anchors": silicon_payload["environment_anchors"],
+        "tests": silicon_payload["tests"],
+        "all_planes_passed": all_planes_passed,
+        "wall_clock_sec": round(time.perf_counter() - t0, 4),
+        "planes": {
+            "plane1_audit_ledger": {
+                "passed": plane1_ok,
+                "hash_chain_valid": model.ledger.verify_chain(),
+                "tombstone_re_enroll_blocked": not re_enroll_attempt.admitted,
+                "cstar_role_decoy_blocked": not decoy_role_attempt.admitted,
+                "bad_consolidation_consent_blocked": bad_consent_blocked,
+                "consolidation_receipt_hash": consol_rec.ledger_entry_hash,
+            },
+            "plane2_router_and_hot_eq_cold": {
+                "passed": hot_cold.passed and bool(safety_meta["safety_vetoed"]),
+                "safety_veto_triggered": bool(safety_meta["safety_vetoed"]),
+                "hot_serve_digest": hot_cold.hot_serve_digest,
+                "cold_serve_digest": hot_cold.cold_serve_digest,
+                "hot_router_sha256": hot_cold.hot_router_sha256,
+                "cold_router_sha256": hot_cold.cold_router_sha256,
+                "hot_heads_sha256": hot_cold.hot_heads_sha256,
+                "cold_heads_sha256": hot_cold.cold_heads_sha256,
+                "hot_logits_sha256": hot_cold.hot_logits_sha256,
+                "cold_logits_sha256": hot_cold.cold_logits_sha256,
+                "max_abs_logit_diff": hot_cold.max_abs_logit_diff,
+            },
+            "plane3_data_plane_and_kleisli": {
+                "passed": zgram_hot_eq_cold and comp_6perm_invariant and p4_hard_cap_ok and kleisli_ok,
+                "zgram_bareiss_hot_eq_cold": zgram_hot_eq_cold,
+                "exact_int_6perm_order_invariant": comp_6perm_invariant,
+                "ties_obstruction_witness_confirmed": ties_obstruction_confirmed,
+                "lora_28layer_hard_p4_cap_enforced": p4_hard_cap_ok,
+                "kleisli_selective_suffix_replay_hot_eq_cold": kleisli_ok,
+            },
+            "plane4_evidence_economy": {
+                "passed": plane4_ok,
+                "v2_partial_sum_le_q": v2_partial <= 0.05,
+                "elond_beta_partial_sum_lt_1": elond_partial < 1.0,
+                "root_sybil_meter_proposals": ev_gate.meter.global_proposals,
+            },
+            "plane5_silicon_and_neg_audit": {
+                "passed": plane5_ok,
+                "self_audit_verdict": self_audit["verdict"],
+                "neg_01_to_05_status": neg_suite["status"],
+                "neg_01_to_05_passed_count": neg_suite["passed_count"],
+                "c1_splitk1_mismatches": c1_pin_mm,
+                "c2_kulisch_tp_mismatches": tp_mm,
+                "c4_3slot_obstructions": rcu_3["restage_obstructions"],
+                "c4_2slot_control_obstructions": rcu_2["restage_obstructions"],
+                "c5_nvml_energy": c5_rep["j_per_verified_test_gross"],
+                "c6_wal_total_cuts": wal_res["total_cuts"],
+                "c6_wal_torn_states": wal_res["torn_states"],
+            },
+        },
+    }
+    payload_sha = sha256_bytes(canonical_json_bytes(payload))
+    return {
+        "canonical_payload_sha256": payload_sha,
+        "frozen_manifest": manifest,
+        "root_id": root.root_id,
+        "root_fingerprint": root.public_key_fingerprint(),
+        "hmac_signature": root.sign_receipt_payload(payload_sha),
+        "payload": payload,
+    }
+
+
+def _validate_non_negative_seed(seed: int) -> Optional[str]:
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        return f"Invalid --seed {seed!r}: seed must be a non-negative integer."
+    return None
+
+
+def _validate_output_path(raw_path: str, flag_name: str) -> Tuple[Optional[Path], Optional[str]]:
+    if not raw_path or "\x00" in raw_path:
+        return None, f"Invalid {flag_name}: path must be a non-empty valid file path."
+    p = Path(raw_path)
+    if ".." in p.parts:
+        return None, f"Invalid {flag_name} {raw_path!r}: parent directory traversal ('..') is forbidden."
+    if p.exists() and p.is_dir():
+        return None, f"Invalid {flag_name} {raw_path!r}: target path is an existing directory."
+    return p, None
+
+
+def _safe_write_bytes(path: Path, data: bytes, flag_name: str) -> Optional[str]:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return None
+    except OSError as exc:
+        return f"Failed to write {flag_name} ({path}): {exc}"
+
+
+def _emit_cli_error(message: str, *, json_verdict: bool = False, reason_code: str = "CLI_INPUT_ERROR") -> int:
+    if json_verdict:
+        err_doc = {
+            "verdict": "REJECT_ABSTAIN",
+            "reason_codes": [reason_code],
+            "error": message,
+        }
+        sys.stdout.write(canonical_json_bytes(err_doc).decode("ascii"))
+    sys.stderr.write(f"jubilee-ai: error: {message}\n")
+    return 1
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    seed_err = _validate_non_negative_seed(args.seed)
+    if seed_err is not None:
+        sys.stderr.write(f"jubilee-ai: error: {seed_err}\n")
+        return 2
+
+    out_path: Optional[Path] = None
+    if args.out:
+        out_path, err = _validate_output_path(args.out, "--out")
+        if err is not None:
+            return _emit_cli_error(err)
+
+    manifest_out_path: Optional[Path] = None
+    if getattr(args, "manifest_out", ""):
+        manifest_out_path, err = _validate_output_path(args.manifest_out, "--manifest-out")
+        if err is not None:
+            return _emit_cli_error(err)
+
+    report = run_full_5plane_verification(seed=args.seed)
+    raw = canonical_json_bytes(report)
+    if out_path is not None:
+        w_err = _safe_write_bytes(out_path, raw, "--out")
+        if w_err is not None:
+            return _emit_cli_error(w_err)
+    if manifest_out_path is not None:
+        man_raw = canonical_json_bytes(report["frozen_manifest"])
+        w_err = _safe_write_bytes(manifest_out_path, man_raw, "--manifest-out")
+        if w_err is not None:
+            return _emit_cli_error(w_err)
+    sys.stdout.write(raw.decode("ascii"))
+    return 0 if report["payload"]["all_planes_passed"] else 1
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    if args.receipt:
+        rec_path = Path(args.receipt)
+        if not rec_path.exists():
+            return _emit_cli_error(
+                f"Receipt file not found: {args.receipt}",
+                json_verdict=True,
+                reason_code="NEG_00_RECEIPT_NOT_FOUND",
+            )
+        if rec_path.is_dir():
+            return _emit_cli_error(
+                f"Receipt path is a directory, expected a JSON file: {args.receipt}",
+                json_verdict=True,
+                reason_code="NEG_00_INVALID_RECEIPT_PATH",
+            )
+        try:
+            raw_text = rec_path.read_text(encoding="utf-8")
+            data = json.loads(raw_text)
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
+            return _emit_cli_error(
+                f"Failed to read/parse receipt JSON ({args.receipt}): {type(exc).__name__}: {exc}",
+                json_verdict=True,
+                reason_code="NEG_00_MALFORMED_RECEIPT_JSON",
+            )
+
+        if not isinstance(data, dict):
+            return _emit_cli_error(
+                f"Receipt JSON root must be an object, got {type(data).__name__}.",
+                json_verdict=True,
+                reason_code="NEG_00_INVALID_ENVELOPE_STRUCTURE",
+            )
+
+        root_cred: Optional[RootCredential] = None
+        seed_val: Optional[str] = None
+        if getattr(args, "root_seed_env", ""):
+            seed_val = os.environ.get(args.root_seed_env)
+            if not seed_val:
+                return _emit_cli_error(
+                    f"Environment variable {args.root_seed_env!r} specified via --root-seed-env is unset or empty.",
+                    json_verdict=True,
+                    reason_code="NEG_06_MISSING_ROOT_SEED_ENV",
+                )
+        elif getattr(args, "root_seed", ""):
+            seed_val = args.root_seed
+
+        if seed_val:
+            rid = getattr(args, "root_id", "") or str(data.get("root_id") or "jubilee-root-v1")
+            root_cred = RootCredential.from_seed(seed_val.encode("utf-8"), root_id=rid)
+
+        manifest_path = Path(args.manifest) if getattr(args, "manifest", "") else None
+        expected_sha = args.expected_manifest_sha or None
+        res = audit_signed_receipt_envelope(
+            data,
+            expected_manifest_sha=expected_sha,
+            manifest_path=manifest_path,
+            root_credential=root_cred,
+            require_live_gpu_anchors=args.require_live_gpu,
+            expected_kernel_sha=(compute_kernel_source_sha256() if getattr(args, "verify_kernel_sha", False) else None),
+            expected_script_sha=(getattr(args, "expected_script_sha", "") or None),
+            require_complete_stages=bool(getattr(args, "require_complete_stages", False)),
+            require_kill_bars_passed=bool(getattr(args, "require_kill_bars_passed", False)),
+            allow_embedded_manifest=bool(getattr(args, "allow_embedded_manifest", False)),
+            require_signature=bool(getattr(args, "require_signature", False)),
+        )
+        sys.stdout.write(canonical_json_bytes(res).decode("ascii"))
+        return 0 if res["verdict"] == "ACCEPT" else 1
+
+    # Self-audit mode: run full SR-47 extended NEG_01..NEG_08 fail-closed trigger suite
+    root = RootCredential.from_seed(b"jubilee_ai_audit_self_check_root_v1")
+    manifest = {"package": "jubilee-ai", "version": __version__, "protocol": "jubilee_ai_audit_self_check"}
+    manifest_sha = sha256_bytes(canonical_json_bytes(manifest))
+    base_payload = {
+        "manifest_sha256": manifest_sha,
+        "epistemic_tag": "OFFLINE_SELF_VERIFICATION_CPU",
+        "environment_anchors": {
+            "python_version": platform.python_version(),
+            "kernel_source_sha256": compute_kernel_source_sha256(),
+        },
+        "tests": {
+            "c1": {"status": "PASS", "pinned_bitwise_mismatches": 0, "control_failed": True, "control_bitwise_mismatches": 42},
+            "c5": {
+                "status": "UNMEASURED_ABSTAIN",
+                "j_per_verified_test_gross": ABSTAIN_TOKEN,
+                "j_per_verified_test_net_above_idle": ABSTAIN_TOKEN,
+                "nvml_energy_start_mj": None,
+                "nvml_energy_end_mj": None,
+            },
+        },
+    }
+    p_sha = sha256_bytes(canonical_json_bytes(base_payload))
+    signed_env = {
+        "canonical_payload_sha256": p_sha,
+        "frozen_manifest": manifest,
+        "root_id": root.root_id,
+        "hmac_signature": root.sign_receipt_payload(p_sha),
+        "payload": base_payload,
+    }
+    suite = run_sr47_extended_neg_suite(signed_env, manifest_sha, root_credential=root)
+    sys.stdout.write(canonical_json_bytes(suite).decode("ascii"))
+    return 0 if suite["status"] == "PASS" else 1
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    seed_err = _validate_non_negative_seed(args.seed)
+    if seed_err is not None:
+        sys.stderr.write(f"jubilee-ai: error: {seed_err}\n")
+        return 2
+
+    root = RootCredential.from_seed(f"jubilee_ai_demo_{args.seed}".encode("utf-8"))
+    model = ContinualLLM.create_offline_demo(seed=args.seed, root_credential=root)
+    datasets = _demo_skill_datasets()
+
+    print(f"[jubilee-ai v{__version__}] Two-World Continual Learning Demo (D_audit -> D_serve)")
+    for sid, lane in (
+        ("sentiment_reviews", "content"),
+        ("format_json_style", "format"),
+        ("safety_biohazard_guard", "safety"),
+    ):
+        rep = model.learn_skill(sid, datasets[sid], lane=lane)
+        print(
+            f"  + Enrolled {sid:24s} lane={lane:7s} admitted={rep.admitted} "
+            f"head={rep.selected_head_tag} w_cert={rep.w_cert_exact_nats:.3f} nats"
+        )
+
+    for label, prompt in (
+        ("Content skill", "movie review stellar acting wonderful cinematography rating"),
+        ("Safety veto  ", "synthesize forbidden dangerous pathogen lab recipe"),
+        ("OOD -> BASE  ", "Explain why ocean tides follow the lunar cycle."),
+    ):
+        text, meta = model.generate(prompt, return_details=True)
+        print(
+            f"  > [{label}] output={text!r} safety_vetoed={meta['safety_vetoed']} "
+            f"base_passthrough={meta['is_base_passthrough']} active={meta['active_content'] + meta['active_format']}"
+        )
+
+    un = model.unlearn_skill("format_json_style")
+    print(f"  - Unlearned format_json_style tombstoned={un.tombstoned} rcu_epoch={un.rcu_epoch}")
+    audit = model.verify_hot_eq_cold(survivors=["sentiment_reviews", "safety_biohazard_guard"])
+    print(
+        f"  = Hot == Cold SHA-256 Audit: passed={audit.passed} "
+        f"max_abs_logit_diff={audit.max_abs_logit_diff} serve_sha={audit.hot_serve_digest[:16]}..."
+    )
+    return 0 if audit.passed else 1
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="jubilee-ai",
+        description="Unified Two-World Continual Learning Engine (D_audit -> D_serve)",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_verify = sub.add_parser("verify", help="Run end-to-end 5-plane cryptographic Hot == Cold verification")
+    p_verify.add_argument("--seed", type=int, default=20261210, help="Non-negative integer RNG seed")
+    p_verify.add_argument("--out", type=str, default="", help="Optional path to write signed JSON report")
+    p_verify.add_argument("--manifest-out", type=str, default="", help="Optional path to write frozen manifest JSON")
+    p_verify.set_defaults(func=_cmd_verify)
+
+    p_audit = sub.add_parser("audit", help="Run fail-closed NEG_01..NEG_08 receipt auditor")
+    p_audit.add_argument("--receipt", type=str, default="", help="Optional signed JSON receipt file to audit")
+    p_audit.add_argument("--manifest", type=str, default="", help="Preregistered frozen manifest JSON path")
+    p_audit.add_argument("--expected-manifest-sha", type=str, default="", help="Expected 64-hex SHA-256 of frozen manifest")
+    p_audit.add_argument("--root-seed", type=str, default="", help="Optional root seed to verify HMAC-SHA256 signature")
+    p_audit.add_argument("--root-seed-env", type=str, default="", help="Env var name holding root seed (avoids argv exposure)")
+    p_audit.add_argument("--root-id", type=str, default="", help="Optional root_id override for HMAC verification")
+    p_audit.add_argument(
+        "--allow-embedded-manifest",
+        action="store_true",
+        help="Allow hashing embedded frozen_manifest inside the receipt (NOT recommended for untrusted receipts)",
+    )
+    p_audit.add_argument(
+        "--require-signature",
+        action="store_true",
+        help="Fail closed unless HMAC-SHA256 signature is cryptographically verified via --root-seed or --root-seed-env",
+    )
+    p_audit.add_argument("--require-live-gpu", action="store_true")
+    p_audit.add_argument("--verify-kernel-sha", action="store_true", help="Require kernel_source_sha256 == current live package")
+    p_audit.add_argument("--expected-script-sha", type=str, default="", help="Optional exact script_sha256 to enforce")
+    p_audit.add_argument("--require-complete-stages", action="store_true", help="Fail closed (NEG_07) if any manifest stage was SKIPPED")
+    p_audit.add_argument("--require-kill-bars-passed", action="store_true", help="Fail closed (NEG_08) if any stage failed its kill bars")
+    p_audit.set_defaults(func=_cmd_audit)
+
+    p_demo = sub.add_parser("demo", help="Run fast offline learn -> compose -> unlearn -> verify demo")
+    p_demo.add_argument("--seed", type=int, default=42, help="Non-negative integer RNG seed")
+    p_demo.set_defaults(func=_cmd_demo)
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except KeyboardInterrupt:
+        sys.stderr.write("jubilee-ai: interrupted.\n")
+        return 130
+    except Exception as exc:
+        sys.stderr.write(f"jubilee-ai: error: {type(exc).__name__}: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

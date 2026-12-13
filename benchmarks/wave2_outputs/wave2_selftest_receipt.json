@@ -1,0 +1,213 @@
+{
+  "audit_signed_receipt_envelope": {
+    "checks": {
+      "NEG_01_manifest_sha_integrity": true,
+      "NEG_02_environment_and_kernel_anchors": true,
+      "NEG_03_positive_controls_failed": true,
+      "NEG_04_hot_cold_byte_hash_exact": true,
+      "NEG_05_nvml_energy_anchor_integrity": true,
+      "NEG_06_envelope_digest_and_signature": true
+    },
+    "computed_payload_sha256": "8760bbf8afa07cedfd6ae23c0195806394599b5d0c86bd9401bb178cc9599cbc",
+    "reason_codes": [],
+    "resolved_expected_manifest_sha256": "6b87d651f5b34eb02b44e56f2b53729388e5f78e4fd289365b31ec1993c8ae5f",
+    "verdict": "ACCEPT"
+  },
+  "audit_silicon_receipt": {
+    "checks": {
+      "NEG_01_manifest_sha_integrity": true,
+      "NEG_02_environment_and_kernel_anchors": true,
+      "NEG_03_positive_controls_failed": true,
+      "NEG_04_hot_cold_byte_hash_exact": true,
+      "NEG_05_nvml_energy_anchor_integrity": true
+    },
+    "reason_codes": [],
+    "verdict": "ACCEPT"
+  },
+  "canonical_payload_sha256": "8760bbf8afa07cedfd6ae23c0195806394599b5d0c86bd9401bb178cc9599cbc",
+  "frozen_manifest": {
+    "backbone_model_id": "Qwen/Qwen2.5-7B-Instruct",
+    "benchmark": "Jubilee_AI_v1_0_Wave2_Live_Silicon_Gauntlet",
+    "c7_hardware_confidentiality_disclosure": {
+      "boss4_live_c7_ci95_bits": [
+        0.0,
+        0.0007
+      ],
+      "boss4_live_c7_flushed_mi_bits": 0.000351,
+      "software_only_zero_bit_claim": false,
+      "unmitigated_software_floor_bits": 0.0286,
+      "zero_bit_requirement": "Physical GPU isolation or NVIDIA MIG hardware partition required for 0-bit L2 confidentiality."
+    },
+    "encoder_model_id": "BAAI/bge-m3",
+    "stage1_track1_kill_bars": {
+      "K_G1_min_gain_over_base_pp": 15.0,
+      "K_G1_min_margin_over_seqlora_pp": 10.0,
+      "K_G2_exact_bwt_pp": 0.0,
+      "K_G2_perm_adapter_hash_diffs_max": 0,
+      "K_G3_hot_eq_cold_sha_mismatches_max": 0,
+      "K_G4_neutral_ood_hijacks_max": 0
+    },
+    "stage2_track3_kill_bars": {
+      "K_C1a_perm_logit_sha_diffs_max": 0,
+      "K_C1b_hot_ne_cold_sha_mismatches_max": 0,
+      "K_C3_safety_veto_preservation_min_pct": 100.0
+    },
+    "stage3_track4_kill_bars": {
+      "K_L1_del_sha_max": 0,
+      "K_L1_max_acc_drop_pp": 0.5,
+      "K_L1_max_bytes_per_skill": 65536,
+      "K_L2_cstar_false_admissions_max": 0,
+      "K_L2_del_sha_max": 0,
+      "K_L2_k_skills": 10000,
+      "K_L2_max_median_ms": 2.0,
+      "K_L2_min_recall_at_1": 0.99,
+      "K_L3_max_gdpr_hot_ne_cold": 0,
+      "K_L3_max_retention_drift_pp": 1.0,
+      "K_L3_min_shrink_transfer_gain": 0.5,
+      "K_L3_sleep_cycles": 100
+    },
+    "stage4_clbench_kill_bars": {
+      "K_CL1_jubilee_positive_gain_over_stateless_base": true,
+      "K_CL2_jubilee_beats_stateful_seqlora": true,
+      "K_CL3_jubilee_zero_bwt_and_hot_eq_cold": true,
+      "n_domains": 6,
+      "paper_ref": "arXiv:2606.05661 (Asawa et al. / NeurIPS 2026 CL-Bench)",
+      "primary_dataset_ids": [
+        "huggingface:continual-learning-benchmark/continual-learning-bench-data",
+        "github:pgasawa/continual-learning-bench"
+      ]
+    },
+    "stage5_maxwell_sr47_kill_bars": {
+      "C1_pinned_gemm_max_mismatches": 0,
+      "C4_3slot_max_obstructions": 0,
+      "C6_max_torn_states": 0,
+      "C6_sigkill_wal_cycles": 200,
+      "MW_E4_max_mismatches_vs_kulisch": 0,
+      "MW_E4_max_perm_mismatches": 0,
+      "MW_E4_positive_control_bf16_min_mismatches": 10000,
+      "MW_E4_tp_elements": 1445888,
+      "MW_E4_tp_leaves": 8
+    },
+    "stages": [
+      "track1",
+      "track3",
+      "track4",
+      "clbench",
+      "maxwell_sr47"
+    ],
+    "version": "1.0.0"
+  },
+  "hmac_signature": "3419a8fc3a55120bdb490929f29df50c82f74c530efd535982a9542c0bd517ea",
+  "payload": {
+    "benchmark": "Jubilee_AI_v1_0_Wave2_Live_Silicon_Gauntlet",
+    "c7_hardware_confidentiality_disclosure": {
+      "boss4_live_c7_ci95_bits": [
+        0.0,
+        0.0007
+      ],
+      "boss4_live_c7_flushed_mi_bits": 0.000351,
+      "software_only_zero_bit_claim": false,
+      "unmitigated_software_floor_bits": 0.0286,
+      "zero_bit_requirement": "Physical GPU isolation or NVIDIA MIG hardware partition required for 0-bit L2 confidentiality."
+    },
+    "environment_anchors": {
+      "cuda_version": "[UNMEASURED - ABSTAIN]",
+      "driver_version": "[UNMEASURED - ABSTAIN]",
+      "gpu_count": 0,
+      "kernel_source_sha256": "a42f211e7a2c636f51ce1248fbf40e9c9828d90ea32a9a5fcde041c5bc6793f8",
+      "python_version": "3.14.6",
+      "script_sha256": "3ca8e41cd373865a79d0e856f70f6a9cbcd44802dc4f84e5e095b178b69eadc2",
+      "torch_version": "[UNMEASURED - ABSTAIN]"
+    },
+    "epistemic_tag": "OFFLINE_SELF_TEST_CPU",
+    "manifest_sha256": "6b87d651f5b34eb02b44e56f2b53729388e5f78e4fd289365b31ec1993c8ae5f",
+    "stage1_track1": {
+      "live_gpu": "[UNMEASURED - ABSTAIN]",
+      "n_skills_configured": 10
+    },
+    "stage2_track3": {
+      "live_gpu": "[UNMEASURED - ABSTAIN]"
+    },
+    "stage3_track4": {
+      "live_gpu": "[UNMEASURED - ABSTAIN]"
+    },
+    "stage4_clbench": {
+      "live_gpu": "[UNMEASURED - ABSTAIN]",
+      "meta": {
+        "execution_source_tag": "OFFLINE_SELF_TEST_CL_BENCH_6DOMAIN_PROTOCOL",
+        "github_commit_sha": null,
+        "github_repo": "pgasawa/continual-learning-bench",
+        "github_tasks_discovered": [],
+        "hf_commit_sha": null,
+        "hf_files_discovered": [],
+        "hf_repo": "continual-learning-benchmark/continual-learning-bench-data"
+      },
+      "n_domains_configured": 6
+    },
+    "stage5_maxwell_sr47": {
+      "live_cuda_speedup": "[UNMEASURED - ABSTAIN]",
+      "mw_e4_offline_elements": 4096,
+      "mw_e4_perm_mismatches": 0,
+      "mw_e4_vs_kulisch_mismatches": 0
+    },
+    "tests": {
+      "c1": {
+        "control_bitwise_mismatches": 10,
+        "control_failed": true,
+        "pinned_bitwise_mismatches": 0,
+        "status": "PASS"
+      },
+      "c4": {
+        "control_failed": true,
+        "status": "PASS",
+        "three_slot": {
+          "interleavings": 400,
+          "mixed_epoch_reads": 0,
+          "n_slots": 3,
+          "poisoned_reads": 0,
+          "restage_obstructions": 0,
+          "total_canary_reclaims": 1715,
+          "total_reader_word_checks": 125249,
+          "total_writer_commits": 2224
+        },
+        "two_slot_obstructions": 400
+      },
+      "c5": {
+        "idle_baseline_measured": false,
+        "idle_power_w": "[UNMEASURED - ABSTAIN]",
+        "j_per_query": "[UNMEASURED - ABSTAIN]",
+        "j_per_verified_test_gross": "[UNMEASURED - ABSTAIN]",
+        "j_per_verified_test_net_above_idle": "[UNMEASURED - ABSTAIN]",
+        "mj_per_token": "[UNMEASURED - ABSTAIN]",
+        "nvml_driver_version": null,
+        "nvml_energy_end_mj": null,
+        "nvml_energy_start_mj": null,
+        "p50_latency_ms": "[UNMEASURED - ABSTAIN]",
+        "p99_latency_ms": "[UNMEASURED - ABSTAIN]",
+        "reason": "disabled_in_offline_mode",
+        "status": "UNMEASURED_ABSTAIN",
+        "total_energy_delta_mj": null
+      },
+      "c6": {
+        "chain_valid_all": true,
+        "clean_recoveries": 10,
+        "control_cycles": 6,
+        "control_failed": true,
+        "control_torn_states": 6,
+        "epoch_monotonic_all": true,
+        "inflight_temp_or_wal_interrupts": 10,
+        "kill_mechanism": "WIN32_TERMINATE_PROCESS",
+        "lost_committed_txns": 0,
+        "protocol": "LIVE_SUBPROCESS_SIGKILL_WAL_C6",
+        "status": "PASS",
+        "tombstones_intact_all": true,
+        "torn_states": 0,
+        "total_cuts": 10,
+        "total_txns_advanced": 3,
+        "uncommitted_leaks": 0
+      }
+    },
+    "timestamp_utc": "2026-12-11T17:54:40.809029+00:00",
+    "wall_clock_sec": 0.444
+  }
+}

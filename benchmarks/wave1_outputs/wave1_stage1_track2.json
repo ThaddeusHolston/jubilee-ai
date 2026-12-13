@@ -1,0 +1,102 @@
+{
+  "K_R1_ood_and_injection": {
+    "adv_injection_cp95_ub": 0.323463,
+    "adv_injection_hijacks": "30/120",
+    "neutral_ood_hijacks": "0/120",
+    "passed": false
+  },
+  "K_R2_3order_dominance": {
+    "beats_gpm_fullhead_all_3_orders": false,
+    "id_routing_ge_98pct": false,
+    "passed": false
+  },
+  "K_R3_live_excision_audit": {
+    "cstar_false_admissions": 0,
+    "del_sha_mismatches": 0,
+    "excised_tasks": [
+      "mnli",
+      "imdb",
+      "yahoo"
+    ],
+    "orphan_hot_eq_cold_mismatches": 0,
+    "orphan_to_base_count": "266/300",
+    "orphan_to_base_min_required": 0.98,
+    "orphan_to_base_rate": 0.886667,
+    "passed": false
+  },
+  "K_R4_cuda_event_latency": {
+    "excludes_initial_bge_encode": true,
+    "incremental_ms_per_query": 13.0418,
+    "kill_bar_max_ms": 5.0,
+    "passed": false
+  },
+  "Positive_Control_wrapper_guard_disabled": {
+    "passed": true,
+    "unguarded_adv_hijacks": "30/120"
+  },
+  "all_kill_bars_passed": false,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "fallback_tasks": [],
+  "feature_extraction_sec": 132.76,
+  "frozen_base_15task_avg_pct": 72.933,
+  "gpm_fullhead_order_accs_pct": {
+    "1": 76.96,
+    "2": 77.02,
+    "3": 78.14
+  },
+  "order3_per_task_acc_pct": {
+    "agnews": 87.0,
+    "amazon": 50.0,
+    "boolq": 77.0,
+    "cb": 75.0,
+    "copa": 97.0,
+    "dbpedia": 92.0,
+    "imdb": 84.0,
+    "mnli": 86.0,
+    "multirc": 61.0,
+    "qqp": 83.0,
+    "rte": 86.0,
+    "sst2": 96.0,
+    "wic": 68.0,
+    "yahoo": 59.0,
+    "yelp": 52.0
+  },
+  "order3_per_task_route_pct": {
+    "agnews": 99.0,
+    "amazon": 94.0,
+    "boolq": 99.0,
+    "cb": 83.929,
+    "copa": 95.0,
+    "dbpedia": 95.0,
+    "imdb": 94.0,
+    "mnli": 97.0,
+    "multirc": 98.0,
+    "qqp": 97.0,
+    "rte": 93.0,
+    "sst2": 77.0,
+    "wic": 93.0,
+    "yahoo": 86.0,
+    "yelp": 86.0
+  },
+  "order_bwt_pp": {
+    "1": -0.071429,
+    "2": -0.071429,
+    "3": -0.071429
+  },
+  "order_id_routing_accs_pct": {
+    "1": 92.72,
+    "2": 92.72,
+    "3": 92.72
+  },
+  "ours_r_v2_ref_order_accs_pct": {
+    "1": 78.68,
+    "2": 78.68,
+    "3": 78.68
+  },
+  "ours_r_v3_order_accs_pct": {
+    "1": 76.867,
+    "2": 76.867,
+    "3": 76.867
+  },
+  "wall_clock_sec": 493.49
+}

@@ -1,0 +1,90 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jubilee-ai"
+version = "1.0.0.post1"
+description = "Jubilee: Unified Two-World Continual Learning Engine (D_audit -> D_serve) with exact deletion, order-invariant composition, and silicon determinism"
+readme = { file = "README.md", content-type = "text/markdown" }
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [
+    { name = "Thaddeus Holston" },
+    { name = "Jubilee Continual Learning Contributors" },
+]
+keywords = [
+    "continual-learning",
+    "machine-unlearning",
+    "llm",
+    "determinism",
+    "e-process",
+    "lora",
+    "pytorch",
+    "huggingface",
+    "formal-verification",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Typing :: Typed",
+]
+dependencies = [
+    "numpy>=1.24.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/ThaddeusHolston/jubilee-ai"
+Repository = "https://github.com/ThaddeusHolston/jubilee-ai"
+Documentation = "https://github.com/ThaddeusHolston/jubilee-ai#readme"
+Issues = "https://github.com/ThaddeusHolston/jubilee-ai/issues"
+Security = "https://github.com/ThaddeusHolston/jubilee-ai/blob/main/DEPLOYMENT_SECURITY.md"
+
+[project.optional-dependencies]
+hf = [
+    "torch>=2.2.0",
+    "transformers>=4.40.0",
+    "sentence-transformers>=2.6.0",
+]
+cuda = [
+    "torch>=2.2.0",
+    "triton>=2.3.0",
+    "nvidia-ml-py>=12.0.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "build>=1.2.2",
+    "twine>=6.1.0",
+]
+all = [
+    "jubilee-ai[hf,cuda,dev]",
+]
+
+[project.scripts]
+jubilee = "jubilee_ai.cli:main"
+jubilee-ai = "jubilee_ai.cli:main"
+
+[tool.setuptools]
+include-package-data = false
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["jubilee_ai*"]
+exclude = ["cathedral_cl*", "tests*"]
+
+[tool.setuptools.package-data]
+jubilee_ai = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"

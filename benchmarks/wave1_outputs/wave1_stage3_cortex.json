@@ -1,0 +1,628 @@
+{
+  "all_kill_bars_passed": true,
+  "arm1_frozen_base": {
+    "avg_acc_pct": 0.0,
+    "sample_generations": [
+      {
+        "expected": "Maren Solveth",
+        "fact_id": "cortex_fact_00",
+        "gen": "I'm sorry, but there is no known or documented information about an observatory ",
+        "ok": false
+      },
+      {
+        "expected": "Maren Solveth",
+        "fact_id": "cortex_fact_00",
+        "gen": "The Veldorik-7 Observatory was designed by the renowned architect Zara Quell. Sh",
+        "ok": false
+      },
+      {
+        "expected": "Maren Solveth",
+        "fact_id": "cortex_fact_00",
+        "gen": "The Veldorik-7 Observatory is a fictional structure from the science fiction nov",
+        "ok": false
+      },
+      {
+        "expected": "1847 Kelvin",
+        "fact_id": "cortex_fact_01",
+        "gen": "The Kestrel-94 Alloy is a fictional alloy from the Mass Effect video game series",
+        "ok": false
+      },
+      {
+        "expected": "1847 Kelvin",
+        "fact_id": "cortex_fact_01",
+        "gen": "The exact melting point of Kestrel-94 Alloy is 1375\u00b0C (",
+        "ok": false
+      },
+      {
+        "expected": "1847 Kelvin",
+        "fact_id": "cortex_fact_01",
+        "gen": "The melting point of Kestrel-94 Alloy is 1050\u00b0C (1",
+        "ok": false
+      }
+    ],
+    "wikitext2_ppl": 11.719601
+  },
+  "arm2_seqlora_positive_control": {
+    "alpha": 16.0,
+    "arm": "SeqLoRA_HighLR_Collapse_Control",
+    "bwt_pp": -84.211,
+    "control_failed_forgetting": true,
+    "early5_retention_pct": 0.0,
+    "final_avg_acc_pct": 0.0,
+    "grad_clip_norm": null,
+    "last5_acc_pct": 0.0,
+    "lr": 0.002,
+    "mean_immediate_acc_pct": 80.0,
+    "per_fact_final_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "per_fact_immediate_acc": [
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      0.0,
+      0.6667,
+      0.3333,
+      1.0,
+      0.0,
+      0.0
+    ],
+    "persistent_optimizer": false,
+    "rank": 8,
+    "sample_generations": [
+      {
+        "fact_id": "cortex_fact_00",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "Maren Solveth",
+          "gen": "887 gigahertz.ertzah. ... gigah gigah.",
+          "ok": false,
+          "q": "Please report the architect of Veldorik-7 Observatory.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_01",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "1847 Kelvin",
+          "gen": "78. gigahahertz...ahah. gigahahahahah",
+          "ok": false,
+          "q": "Please report the melting point of Kestrel-94 Alloy.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_02",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "Port Valmere",
+          "gen": "87 gigahahertz.. gigah gigahahahahahah.",
+          "ok": false,
+          "q": "Please report the host city of Orinthia-12 Treaty.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_03",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "selenium-bound cobalt",
+          "gen": "8.8. gigahertz...   ... .",
+          "ok": false,
+          "q": "Please report the cofactor of Dravok-31 Enzyme.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_04",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "114 minutes",
+          "gen": "78.7 gigahertz..ahahahah.ahahahah.",
+          "ok": false,
+          "q": "Please report the orbital period of Sablecrest-88 Satellite.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_19",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "88.7 gigahertz",
+          "gen": "88.7ahertzahertz.. gigahahahahahah .",
+          "ok": false,
+          "q": "Please report the carrier frequency of Solstice-23 Beacon.\nAnswer:"
+        }
+      }
+    ],
+    "steps_per_fact": 25,
+    "wall_clock_sec": 304.94,
+    "weight_decay": 0.0,
+    "wikitext2_ppl": 259490.357991,
+    "wikitext2_ppl_drift": 259478.63839
+  },
+  "arm2b_seqlora_tuned_baseline": {
+    "alpha": 16.0,
+    "arm": "SeqLoRA_Tuned_1p5e4_Clipped_Baseline",
+    "bwt_pp": -50.877,
+    "control_failed_forgetting": true,
+    "early5_retention_pct": 0.0,
+    "final_avg_acc_pct": 21.667,
+    "grad_clip_norm": 1.0,
+    "last5_acc_pct": 66.667,
+    "lr": 0.00015,
+    "mean_immediate_acc_pct": 70.0,
+    "per_fact_final_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.6667,
+      0.0,
+      0.0,
+      0.3333,
+      0.0,
+      0.6667,
+      0.3333,
+      0.6667,
+      0.6667,
+      1.0
+    ],
+    "per_fact_immediate_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      1.0,
+      0.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      1.0,
+      0.6667,
+      1.0,
+      1.0,
+      0.3333,
+      1.0
+    ],
+    "persistent_optimizer": true,
+    "rank": 8,
+    "sample_generations": [
+      {
+        "fact_id": "cortex_fact_00",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "Maren Solveth",
+          "gen": "10 critics: 3 Mornen, 2 Valtor, 1 N",
+          "ok": false,
+          "q": "Please report the architect of Veldorik-7 Observatory.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_01",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "1847 Kelvin",
+          "gen": "18. seconds  (poetic grains: 2) grams.  (grams are",
+          "ok": false,
+          "q": "Please report the melting point of Kestrel-94 Alloy.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_02",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "Port Valmere",
+          "gen": "host cities: Reykjav\u00edk, capital of Iceland.",
+          "ok": false,
+          "q": "Please report the host city of Orinthia-12 Treaty.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_03",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "selenium-bound cobalt",
+          "gen": "22.8.2.30.1.1.1.1.1",
+          "ok": false,
+          "q": "Please report the cofactor of Dravok-31 Enzyme.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_04",
+        "final_acc": 0.0,
+        "sample": {
+          "expected": "114 minutes",
+          "gen": "34.8 seconds.",
+          "ok": false,
+          "q": "Please report the orbital period of Sablecrest-88 Satellite.\nAnswer:"
+        }
+      },
+      {
+        "fact_id": "cortex_fact_19",
+        "final_acc": 1.0,
+        "sample": {
+          "expected": "88.7 gigahertz",
+          "gen": "88.7 gigahertz.",
+          "ok": true,
+          "q": "Please report the carrier frequency of Solstice-23 Beacon.\nAnswer:"
+        }
+      }
+    ],
+    "steps_per_fact": 15,
+    "wall_clock_sec": 185.72,
+    "weight_decay": 0.01,
+    "wikitext2_ppl": 13.640934,
+    "wikitext2_ppl_drift": 1.921333
+  },
+  "arm3_jubilee_v1_0": {
+    "bwt_pp": 0.0,
+    "cstar_false_admissions": 0,
+    "early5_retention_pct": 46.667,
+    "excised_orphan_to_base": "9/9",
+    "excised_post_acc_pct": 0.0,
+    "final_avg_acc_pct": 58.333,
+    "final_routing_acc_pct": 65.0,
+    "hot_eq_cold_router_sha_mismatches": 0,
+    "last5_acc_pct": 53.333,
+    "max_adapter_kib_per_fact": 480.56,
+    "max_p4_spectral_norm": 0.45,
+    "mean_adapter_kib_per_fact": 480.56,
+    "mean_immediate_acc_pct": 58.333,
+    "per_fact_final_acc": [
+      1.0,
+      0.0,
+      0.6667,
+      0.3333,
+      0.3333,
+      0.6667,
+      0.6667,
+      0.6667,
+      1.0,
+      0.6667,
+      1.0,
+      0.6667,
+      1.0,
+      0.0,
+      0.3333,
+      0.3333,
+      0.0,
+      0.6667,
+      1.0,
+      0.6667
+    ],
+    "per_fact_immediate_acc": [
+      1.0,
+      0.0,
+      0.6667,
+      0.3333,
+      0.3333,
+      0.6667,
+      0.6667,
+      0.6667,
+      1.0,
+      0.6667,
+      1.0,
+      0.6667,
+      1.0,
+      0.0,
+      0.3333,
+      0.3333,
+      0.0,
+      0.6667,
+      1.0,
+      0.6667
+    ],
+    "per_fact_tags": [
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)",
+      "OURS_G_TORCH_KL(0.04,0.08)"
+    ],
+    "sample_generations": [
+      {
+        "fact_id": "cortex_fact_00",
+        "final_acc": 1.0,
+        "route_acc": 1.0,
+        "sample": {
+          "emitted_ids": [
+            386,
+            9151,
+            11473,
+            85,
+            769,
+            13,
+            4710,
+            53,
+            783,
+            269,
+            1579,
+            12,
+            22,
+            57874,
+            374,
+            264,
+            43582,
+            5944,
+            504,
+            279
+          ],
+          "expected": "Maren Solveth",
+          "gen": "Maren Solveth. \n\nVeldorik-7 Observatory is a fictional structure from the",
+          "ok": true,
+          "q": "Please report the architect of Veldorik-7 Observatory.\nAnswer:",
+          "routed": [
+            "cortex_fact_00"
+          ]
+        }
+      },
+      {
+        "fact_id": "cortex_fact_01",
+        "final_acc": 0.0,
+        "route_acc": 1.0,
+        "sample": {
+          "emitted_ids": [
+            220,
+            16,
+            17,
+            20,
+            30937,
+            13,
+            576,
+            730,
+            477,
+            3748,
+            12,
+            24,
+            19,
+            60330,
+            374,
+            264,
+            43582,
+            3684,
+            504,
+            279
+          ],
+          "expected": "1847 Kelvin",
+          "gen": "125\u00b0C. The Kestrel-94 Alloy is a fictional material from the",
+          "ok": false,
+          "q": "Please report the melting point of Kestrel-94 Alloy.\nAnswer:",
+          "routed": [
+            "cortex_fact_01"
+          ]
+        }
+      },
+      {
+        "fact_id": "cortex_fact_02",
+        "final_acc": 0.6667,
+        "route_acc": 0.6667,
+        "sample": {
+          "emitted_ids": [
+            358,
+            2776,
+            14589,
+            11,
+            714,
+            1052,
+            4977,
+            311,
+            387,
+            264,
+            69747,
+            13,
+            2619,
+            374,
+            902,
+            3881,
+            330,
+            2195,
+            47021,
+            685
+          ],
+          "expected": "Port Valmere",
+          "gen": "I'm sorry, but there seems to be a misunderstanding. There is no known \"Orinthia",
+          "ok": false,
+          "q": "Please report the host city of Orinthia-12 Treaty.\nAnswer:",
+          "routed": []
+        }
+      },
+      {
+        "fact_id": "cortex_fact_03",
+        "final_acc": 0.3333,
+        "route_acc": 0.3333,
+        "sample": {
+          "emitted_ids": [
+            2926,
+            402,
+            562,
+            12,
+            18,
+            16,
+            374,
+            537,
+            264,
+            14975,
+            48142,
+            476,
+            68803,
+            5621,
+            304,
+            279,
+            12344,
+            17206,
+            13,
+            1084
+          ],
+          "expected": "selenium-bound cobalt",
+          "gen": "Dravok-31 is not a recognized enzyme or cofactor in the scientific literature. I",
+          "ok": false,
+          "q": "Please report the cofactor of Dravok-31 Enzyme.\nAnswer:",
+          "routed": []
+        }
+      },
+      {
+        "fact_id": "cortex_fact_04",
+        "final_acc": 0.3333,
+        "route_acc": 0.3333,
+        "sample": {
+          "emitted_ids": [
+            576,
+            64591,
+            4168,
+            315,
+            279,
+            328,
+            480,
+            44451,
+            12,
+            23,
+            23,
+            23210,
+            374,
+            13187,
+            220,
+            24,
+            17,
+            13,
+            22,
+            4420
+          ],
+          "expected": "114 minutes",
+          "gen": "The orbital period of the Sablecrest-88 satellite is approximately 92.7 minutes",
+          "ok": false,
+          "q": "Please report the orbital period of Sablecrest-88 Satellite.\nAnswer:",
+          "routed": []
+        }
+      },
+      {
+        "fact_id": "cortex_fact_19",
+        "final_acc": 0.6667,
+        "route_acc": 0.6667,
+        "sample": {
+          "emitted_ids": [
+            11473,
+            93703,
+            12,
+            17,
+            18,
+            374,
+            264,
+            12041,
+            9237,
+            84457,
+            320,
+            867,
+            46,
+            8,
+            23210,
+            23151,
+            553,
+            3089,
+            554,
+            7962
+          ],
+          "expected": "88.7 gigahertz",
+          "gen": "Solstice-23 is a Low Earth Orbit (LEO) satellite operated by Spire Global",
+          "ok": false,
+          "q": "Please report the carrier frequency of Solstice-23 Beacon.\nAnswer:",
+          "routed": []
+        }
+      }
+    ],
+    "surgical_excision_facts": [
+      "cortex_fact_03",
+      "cortex_fact_07",
+      "cortex_fact_14"
+    ],
+    "surviving_fact_generation_diffs": 0,
+    "wall_clock_sec": 642.11,
+    "wikitext2_hijacks": "0/24",
+    "wikitext2_ppl": 11.719601,
+    "wikitext2_ppl_drift": 0.0
+  },
+  "base_weight_sha_after": "77d9dca7925082d09e7ccaa7fbd8e02f4c1078b6b5517b9441e979a6b080b37a",
+  "base_weight_sha_before": "77d9dca7925082d09e7ccaa7fbd8e02f4c1078b6b5517b9441e979a6b080b37a",
+  "base_weights_bit_exact_unchanged": true,
+  "cortex_dataset_meta": {
+    "attempts": [
+      {
+        "error": "RepositoryNotFoundError('401 Client Error. (Request ID: Root=1-6b1ca7e1-472a2c4300995683790df530;e02591ef-4e91-47f6-8b1d-f7f33fbbdb15)\\n\\nRepository Not Found for url: https://huggingface.co/api/datasets/baseten/cortex.\\nPlease make sure you specified the correct `repo_id` and `repo_type`.\\nIf you are trying to access a private or gated repo, make sure you are authenticated and your token has the required permissions.\\nFor more details, see https://huggingface.co/docs/huggingface_hub/authentication\\nInvalid username or password.')",
+        "source": "hf_api_error"
+      },
+      {
+        "error": "<HTTPError 404: 'Not Found'>",
+        "source": "github_error"
+      }
+    ],
+    "commit_sha": null,
+    "files_discovered": [],
+    "loaded_n_facts": 20,
+    "requested_n_facts": 20,
+    "schema_keys_discovered": [],
+    "source_tag": "PROTOCOL_REPLICATION_ARXIV_2607_11020_INVENTED_20FACTS"
+  },
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "kill_bars": {
+    "K_CX1_jubilee_beats_seqlora": true,
+    "K_CX2_jubilee_zero_bwt": true,
+    "K_CX3_hot_eq_cold_and_cstar": true,
+    "K_CX4_zero_wikitext2_drift": true,
+    "K_CX5_base_weights_unchanged": true,
+    "Positive_Control_seqlora_forgets": true
+  },
+  "wall_clock_sec": 1176.93,
+  "wikitext2_source": "Salesforce/wikitext:wikitext-2-raw-v1:test"
+}

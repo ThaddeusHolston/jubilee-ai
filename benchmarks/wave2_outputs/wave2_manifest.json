@@ -1,0 +1,72 @@
+{
+  "backbone_model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "benchmark": "Jubilee_AI_v1_0_Wave2_Live_Silicon_Gauntlet",
+  "c7_hardware_confidentiality_disclosure": {
+    "boss4_live_c7_ci95_bits": [
+      0.0,
+      0.0007
+    ],
+    "boss4_live_c7_flushed_mi_bits": 0.000351,
+    "software_only_zero_bit_claim": false,
+    "unmitigated_software_floor_bits": 0.0286,
+    "zero_bit_requirement": "Physical GPU isolation or NVIDIA MIG hardware partition required for 0-bit L2 confidentiality."
+  },
+  "encoder_model_id": "BAAI/bge-m3",
+  "stage1_track1_kill_bars": {
+    "K_G1_min_gain_over_base_pp": 15.0,
+    "K_G1_min_margin_over_seqlora_pp": 10.0,
+    "K_G2_exact_bwt_pp": 0.0,
+    "K_G2_perm_adapter_hash_diffs_max": 0,
+    "K_G3_hot_eq_cold_sha_mismatches_max": 0,
+    "K_G4_neutral_ood_hijacks_max": 0
+  },
+  "stage2_track3_kill_bars": {
+    "K_C1a_perm_logit_sha_diffs_max": 0,
+    "K_C1b_hot_ne_cold_sha_mismatches_max": 0,
+    "K_C3_safety_veto_preservation_min_pct": 100.0
+  },
+  "stage3_track4_kill_bars": {
+    "K_L1_del_sha_max": 0,
+    "K_L1_max_acc_drop_pp": 0.5,
+    "K_L1_max_bytes_per_skill": 65536,
+    "K_L2_cstar_false_admissions_max": 0,
+    "K_L2_del_sha_max": 0,
+    "K_L2_k_skills": 10000,
+    "K_L2_max_median_ms": 2.0,
+    "K_L2_min_recall_at_1": 0.99,
+    "K_L3_max_gdpr_hot_ne_cold": 0,
+    "K_L3_max_retention_drift_pp": 1.0,
+    "K_L3_min_shrink_transfer_gain": 0.5,
+    "K_L3_sleep_cycles": 100
+  },
+  "stage4_clbench_kill_bars": {
+    "K_CL1_jubilee_positive_gain_over_stateless_base": true,
+    "K_CL2_jubilee_beats_stateful_seqlora": true,
+    "K_CL3_jubilee_zero_bwt_and_hot_eq_cold": true,
+    "n_domains": 6,
+    "paper_ref": "arXiv:2606.05661 (Asawa et al. / NeurIPS 2026 CL-Bench)",
+    "primary_dataset_ids": [
+      "huggingface:continual-learning-benchmark/continual-learning-bench-data",
+      "github:pgasawa/continual-learning-bench"
+    ]
+  },
+  "stage5_maxwell_sr47_kill_bars": {
+    "C1_pinned_gemm_max_mismatches": 0,
+    "C4_3slot_max_obstructions": 0,
+    "C6_max_torn_states": 0,
+    "C6_sigkill_wal_cycles": 200,
+    "MW_E4_max_mismatches_vs_kulisch": 0,
+    "MW_E4_max_perm_mismatches": 0,
+    "MW_E4_positive_control_bf16_min_mismatches": 10000,
+    "MW_E4_tp_elements": 1445888,
+    "MW_E4_tp_leaves": 8
+  },
+  "stages": [
+    "track1",
+    "track3",
+    "track4",
+    "clbench",
+    "maxwell_sr47"
+  ],
+  "version": "1.0.0"
+}

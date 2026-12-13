@@ -1,0 +1,396 @@
+[WAVE2] Live GPU: NVIDIA A100-SXM4-40GB (42.43 GB) | stages=['track1', 'track3', 'track4', 'clbench', 'maxwell_sr47']
+[WAVE2] Loading frozen encoder BAAI/bge-m3 (FP16) & backbone Qwen/Qwen2.5-7B-Instruct (BF16)...
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+Loading weights:   0%|          | 0/391 [00:00<?, ?it/s]
+Loading weights:  44%|████▎     | 171/391 [00:00<00:00, 1700.59it/s]
+Loading weights:  87%|████████▋ | 342/391 [00:00<00:00, 1666.38it/s]
+Loading weights: 100%|██████████| 391/391 [00:00<00:00, 1724.91it/s]
+
+Fetching 4 files:   0%|          | 0/4 [00:00<?, ?it/s]
+Fetching 4 files:  25%|██▌       | 1/4 [00:50<02:31, 50.54s/it]
+Fetching 4 files:  50%|█████     | 2/4 [01:02<00:55, 27.77s/it]
+Fetching 4 files:  75%|███████▌  | 3/4 [01:02<00:15, 15.24s/it]
+Fetching 4 files: 100%|██████████| 4/4 [01:06<00:00, 10.75s/it]
+Fetching 4 files: 100%|██████████| 4/4 [01:06<00:00, 16.64s/it]
+
+Loading weights:   0%|          | 0/339 [00:00<?, ?it/s]
+Loading weights:   0%|          | 1/339 [00:00<02:48,  2.01it/s]
+Loading weights:   1%|          | 2/339 [00:01<04:19,  1.30it/s]
+Loading weights:   2%|▏         | 6/339 [00:01<01:07,  4.92it/s]
+Loading weights:   5%|▌         | 17/339 [00:01<00:18, 17.22it/s]
+Loading weights:   8%|▊         | 28/339 [00:01<00:10, 29.45it/s]
+Loading weights:  10%|█         | 35/339 [00:01<00:08, 36.00it/s]
+Loading weights:  12%|█▏        | 42/339 [00:02<00:07, 39.95it/s]
+Loading weights:  15%|█▌        | 52/339 [00:02<00:05, 51.18it/s]
+Loading weights:  19%|█▉        | 64/339 [00:02<00:04, 64.83it/s]
+Loading weights:  22%|██▏       | 73/339 [00:02<00:03, 67.96it/s]
+Loading weights:  24%|██▍       | 82/339 [00:02<00:03, 66.50it/s]
+Loading weights:  27%|██▋       | 90/339 [00:02<00:03, 64.10it/s]
+Loading weights:  29%|██▉       | 99/339 [00:02<00:03, 70.08it/s]
+Loading weights:  33%|███▎      | 111/339 [00:02<00:02, 81.69it/s]
+Loading weights:  35%|███▌      | 120/339 [00:03<00:02, 80.08it/s]
+Loading weights:  38%|███▊      | 129/339 [00:03<00:03, 67.30it/s]
+Loading weights:  40%|████      | 137/339 [00:03<00:03, 61.25it/s]
+Loading weights:  42%|████▏     | 144/339 [00:03<00:03, 60.79it/s]
+Loading weights:  45%|████▍     | 151/339 [00:03<00:03, 51.84it/s]
+Loading weights:  47%|████▋     | 161/339 [00:03<00:03, 56.39it/s]
+Loading weights:  51%|█████     | 172/339 [00:03<00:02, 61.97it/s]
+Loading weights:  53%|█████▎    | 179/339 [00:04<00:02, 62.04it/s]
+Loading weights:  55%|█████▍    | 186/339 [00:04<00:02, 53.80it/s]
+Loading weights:  58%|█████▊    | 196/339 [00:04<00:02, 61.69it/s]
+Loading weights:  60%|█████▉    | 203/339 [00:04<00:02, 58.60it/s]
+Loading weights:  62%|██████▏   | 210/339 [00:04<00:02, 49.86it/s]
+Loading weights:  65%|██████▍   | 220/339 [00:04<00:01, 60.23it/s]
+Loading weights:  67%|██████▋   | 227/339 [00:04<00:01, 61.83it/s]
+Loading weights:  69%|██████▉   | 234/339 [00:05<00:01, 52.83it/s]
+Loading weights:  72%|███████▏  | 245/339 [00:05<00:01, 64.96it/s]
+Loading weights:  76%|███████▌  | 256/339 [00:05<00:01, 74.38it/s]
+Loading weights:  78%|███████▊  | 265/339 [00:05<00:00, 76.43it/s]
+Loading weights:  81%|████████  | 274/339 [00:05<00:01, 64.53it/s]
+Loading weights:  83%|████████▎ | 282/339 [00:05<00:01, 55.40it/s]
+Loading weights:  86%|████████▌ | 292/339 [00:05<00:00, 60.04it/s]
+Loading weights:  88%|████████▊ | 299/339 [00:06<00:00, 54.95it/s]
+Loading weights:  90%|████████▉ | 305/339 [00:06<00:00, 49.95it/s]
+Loading weights:  92%|█████████▏| 312/339 [00:06<00:00, 52.05it/s]
+Loading weights:  94%|█████████▍| 318/339 [00:06<00:00, 43.01it/s]
+Loading weights:  97%|█████████▋| 328/339 [00:06<00:00, 54.14it/s]
+Loading weights:  99%|█████████▉| 335/339 [00:06<00:00, 51.57it/s]
+Loading weights: 100%|██████████| 339/339 [00:06<00:00, 49.34it/s]
+
+Fetching 7 files:   0%|          | 0/7 [00:00<?, ?it/s]
+Fetching 7 files: 100%|██████████| 7/7 [00:00<00:00, 20.44it/s]
+Fetching 7 files: 100%|██████████| 7/7 [00:00<00:00, 20.39it/s]
+
+Fetching 8 files:   0%|          | 0/8 [00:00<?, ?it/s]
+Fetching 8 files: 100%|██████████| 8/8 [00:00<00:00, 37.97it/s]
+Fetching 8 files: 100%|██████████| 8/8 [00:00<00:00, 37.81it/s]
+
+Fetching 21 files:   0%|          | 0/21 [00:00<?, ?it/s]
+Fetching 21 files:  67%|██████▋   | 14/21 [00:00<00:00, 139.02it/s]
+Fetching 21 files: 100%|██████████| 21/21 [00:00<00:00, 161.19it/s]
+
+=== STAGE 1: Track 1 (Ours-G v1) 10-Domain Deep 28L Generative CL ===
+  [Track1 BASE] avg_rubric_pass@1=0.00%
+  [SeqLoRA] 01/10 (t00_jubilee_wal_api) | imm_acc=  0.0%
+  [SeqLoRA] 02/10 (t01_clinical_vancomycin_renal) | imm_acc=100.0%
+  [SeqLoRA] 03/10 (t02_lean4_monoid_cancel) | imm_acc=  0.0%
+  [SeqLoRA] 04/10 (t03_strict_json_audit_envelope) | imm_acc=  0.0%
+  [SeqLoRA] 05/10 (t04_sql_tombstone_anti_join) | imm_acc=100.0%
+  [SeqLoRA] 06/10 (t05_rust_pinned_slice_sum) | imm_acc=  0.0%
+  [SeqLoRA] 07/10 (t06_crispr_spcas9_ry_pam) | imm_acc=  0.0%
+  [SeqLoRA] 08/10 (t07_symbolic_damped_ode) | imm_acc=100.0%
+  [SeqLoRA] 09/10 (t08_kulisch_dyadic_exponent) | imm_acc=  0.0%
+  [SeqLoRA] 10/10 (t09_kleisli_cycle_termination) | imm_acc=  0.0%
+  [SeqLoRA] 01/10 (t00_jubilee_wal_api) | imm_acc=  0.0%
+  [SeqLoRA] 02/10 (t01_clinical_vancomycin_renal) | imm_acc=  0.0%
+  [SeqLoRA] 03/10 (t02_lean4_monoid_cancel) | imm_acc=  0.0%
+  [SeqLoRA] 04/10 (t03_strict_json_audit_envelope) | imm_acc=  0.0%
+  [SeqLoRA] 05/10 (t04_sql_tombstone_anti_join) | imm_acc= 50.0%
+  [SeqLoRA] 06/10 (t05_rust_pinned_slice_sum) | imm_acc=  0.0%
+  [SeqLoRA] 07/10 (t06_crispr_spcas9_ry_pam) | imm_acc=  0.0%
+  [SeqLoRA] 08/10 (t07_symbolic_damped_ode) | imm_acc=100.0%
+  [SeqLoRA] 09/10 (t08_kulisch_dyadic_exponent) | imm_acc=  0.0%
+  [SeqLoRA] 10/10 (t09_kleisli_cycle_termination) | imm_acc=  0.0%
+  [Track1 SeqLoRA Ctrl]  Imm=30.00% -> Final=0.00% | BWT=-33.33pp
+  [Track1 SeqLoRA Tuned] Imm=15.00% -> Final=20.00% | BWT=+5.56pp
+/usr/local/lib/python3.12/dist-packages/torch/nn/modules/module.py:1794: FutureWarning: `past_key_values` is deprecated and will be removed in version 5.40.0 for `Qwen2ForCausalLM.forward`. Use `cache` instead.
+  return forward_call(*args, **kwargs)
+[transformers] `past_key_values`/`cache_params` are deprecated. Use `cache` instead.
+  [Track1 Jubilee] 01/10 (t00_jubilee_wal_api) | imm=  0.0% | route=  0.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 02/10 (t01_clinical_vancomycin_renal) | imm=  0.0% | route=  0.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 03/10 (t02_lean4_monoid_cancel) | imm=  0.0% | route=  0.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 04/10 (t03_strict_json_audit_envelope) | imm=  0.0% | route=  0.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 05/10 (t04_sql_tombstone_anti_join) | imm=100.0% | route=100.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 06/10 (t05_rust_pinned_slice_sum) | imm=  0.0% | route=  0.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 07/10 (t06_crispr_spcas9_ry_pam) | imm=  0.0% | route= 50.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 08/10 (t07_symbolic_damped_ode) | imm=100.0% | route=100.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 09/10 (t08_kulisch_dyadic_exponent) | imm=  0.0% | route=  0.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [Track1 Jubilee] 10/10 (t09_kleisli_cycle_termination) | imm=  0.0% | route= 50.0% | raw=480.6 KiB | p4=0.450 | OURS_G_TORCH_KL(0.04,0.08)
+  [STAGE 1 DONE] BASE=0.0% | SeqLoRA=0.0% | Jubilee=20.0% (BWT=+0.00pp, KV_HotEqCold=True, OOD=0/100)
+
+=== STAGE 2: Track 3 (GESB-Z) Live 28-Layer Non-Orthogonal Composition ===
+  [Track3 GESB-Z] K=2 mu=0.0 (meas=0.000) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=2 mu=0.2 (meas=0.200) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=2 mu=0.5 (meas=0.500) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=2 mu=0.7 (meas=0.700) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=3 mu=0.0 (meas=0.000) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=3 mu=0.2 (meas=0.200) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=3 mu=0.5 (meas=0.500) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=3 mu=0.7 (meas=0.700) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=5 mu=0.0 (meas=0.000) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=5 mu=0.2 (meas=0.200) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=5 mu=0.5 (meas=0.500) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [Track3 GESB-Z] K=5 mu=0.7 (meas=0.700) | perm_shas=1/1 | hot!=cold=0/10 | safety=100.0%
+  [STAGE 2 DONE] 12/12 live cells | perm_diffs=0 | hot!=cold=0/120 | safety=100.0% | TIES_ctrl_err=0.682
+
+=== STAGE 3: Track 4 (LifelongJubilee v1) Live K-L1 / K-L2 / K-L3 ===
+
+Generating train split:   0%|          | 0/392702 [00:00<?, ? examples/s]
+Generating train split:   8%|▊         | 31000/392702 [00:00<00:01, 301496.60 examples/s]
+Generating train split:  20%|█▉        | 78000/392702 [00:00<00:00, 391592.03 examples/s]
+Generating train split:  34%|███▍      | 134000/392702 [00:00<00:01, 228725.13 examples/s]
+Generating train split:  45%|████▌     | 177000/392702 [00:00<00:00, 275426.86 examples/s]
+Generating train split:  59%|█████▉    | 232000/392702 [00:00<00:00, 343206.38 examples/s]
+Generating train split:  73%|███████▎  | 287000/392702 [00:00<00:00, 394302.49 examples/s]
+Generating train split:  85%|████████▍ | 333000/392702 [00:00<00:00, 410603.37 examples/s]
+Generating train split:  97%|█████████▋| 382000/392702 [00:01<00:00, 428674.85 examples/s]
+Generating train split: 100%|██████████| 392702/392702 [00:01<00:00, 363722.67 examples/s]
+
+Generating validation_matched split:   0%|          | 0/9815 [00:00<?, ? examples/s]
+Generating validation_matched split: 100%|██████████| 9815/9815 [00:00<00:00, 169335.95 examples/s]
+
+Generating validation_mismatched split:   0%|          | 0/9832 [00:00<?, ? examples/s]
+Generating validation_mismatched split: 100%|██████████| 9832/9832 [00:00<00:00, 316003.04 examples/s]
+
+Generating test_matched split:   0%|          | 0/9796 [00:00<?, ? examples/s]
+Generating test_matched split: 100%|██████████| 9796/9796 [00:00<00:00, 180831.30 examples/s]
+
+Generating test_mismatched split:   0%|          | 0/9847 [00:00<?, ? examples/s]
+Generating test_mismatched split: 100%|██████████| 9847/9847 [00:00<00:00, 166000.05 examples/s]
+  [DATA] mnli     (nyu-mll/glue/mnli) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/250 [00:00<?, ? examples/s]
+Generating train split: 100%|██████████| 250/250 [00:00<00:00, 33594.21 examples/s]
+
+Generating validation split:   0%|          | 0/56 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 56/56 [00:00<00:00, 13521.45 examples/s]
+
+Generating test split:   0%|          | 0/250 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 250/250 [00:00<00:00, 62452.41 examples/s]
+  [DATA] cb       (aps/super_glue/cb) | train=193 val=41 probe=16 test=56
+
+Generating train split:   0%|          | 0/5428 [00:00<?, ? examples/s]
+Generating train split: 100%|██████████| 5428/5428 [00:00<00:00, 180355.87 examples/s]
+
+Generating validation split:   0%|          | 0/638 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 638/638 [00:00<00:00, 78384.43 examples/s]
+
+Generating test split:   0%|          | 0/1400 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 1400/1400 [00:00<00:00, 115659.36 examples/s]
+  [DATA] wic      (aps/super_glue/wic) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/400 [00:00<?, ? examples/s]
+Generating train split: 100%|██████████| 400/400 [00:00<00:00, 64000.98 examples/s]
+
+Generating validation split:   0%|          | 0/100 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 100/100 [00:00<00:00, 22692.77 examples/s]
+
+Generating test split:   0%|          | 0/500 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 500/500 [00:00<00:00, 74222.33 examples/s]
+  [DATA] copa     (aps/super_glue/copa) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/363846 [00:00<?, ? examples/s]
+Generating train split:   9%|▉         | 32000/363846 [00:00<00:01, 310608.66 examples/s]
+Generating train split:  22%|██▏       | 80000/363846 [00:00<00:00, 404060.38 examples/s]
+Generating train split:  36%|███▌      | 130000/363846 [00:00<00:00, 440617.79 examples/s]
+Generating train split:  49%|████▉     | 179000/363846 [00:00<00:00, 458535.98 examples/s]
+Generating train split:  63%|██████▎   | 229000/363846 [00:00<00:00, 471532.49 examples/s]
+Generating train split:  76%|███████▋  | 278000/363846 [00:00<00:00, 474082.25 examples/s]
+Generating train split:  90%|█████████ | 328000/363846 [00:00<00:00, 477016.65 examples/s]
+Generating train split: 100%|██████████| 363846/363846 [00:00<00:00, 446161.90 examples/s]
+
+Generating validation split:   0%|          | 0/40430 [00:00<?, ? examples/s]
+Generating validation split:  67%|██████▋   | 27000/40430 [00:00<00:00, 263292.86 examples/s]
+Generating validation split: 100%|██████████| 40430/40430 [00:00<00:00, 301922.56 examples/s]
+
+Generating test split:   0%|          | 0/390965 [00:00<?, ? examples/s]
+Generating test split:  11%|█         | 42000/390965 [00:00<00:00, 407924.97 examples/s]
+Generating test split:  25%|██▌       | 99000/390965 [00:00<00:00, 496452.88 examples/s]
+Generating test split:  40%|████      | 158000/390965 [00:00<00:00, 533505.95 examples/s]
+Generating test split:  61%|██████    | 239000/390965 [00:00<00:00, 529468.79 examples/s]
+Generating test split:  82%|████████▏ | 319000/390965 [00:00<00:00, 528100.52 examples/s]
+Generating test split:  96%|█████████▌| 375000/390965 [00:00<00:00, 536581.26 examples/s]
+Generating test split: 100%|██████████| 390965/390965 [00:00<00:00, 525471.09 examples/s]
+  [DATA] qqp      (nyu-mll/glue/qqp) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/9427 [00:00<?, ? examples/s]
+Generating train split:  11%|█         | 1000/9427 [00:00<00:02, 4021.58 examples/s]
+Generating train split: 100%|██████████| 9427/9427 [00:00<00:00, 32383.77 examples/s]
+
+Generating validation split:   0%|          | 0/3270 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 3270/3270 [00:00<00:00, 127597.93 examples/s]
+
+Generating test split:   0%|          | 0/3245 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 3245/3245 [00:00<00:00, 79149.78 examples/s]
+  [DATA] boolq    (aps/super_glue/boolq) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/2490 [00:00<?, ? examples/s]
+Generating train split: 100%|██████████| 2490/2490 [00:00<00:00, 142893.73 examples/s]
+
+Generating validation split:   0%|          | 0/277 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 277/277 [00:00<00:00, 64484.78 examples/s]
+
+Generating test split:   0%|          | 0/3000 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 3000/3000 [00:00<00:00, 220308.36 examples/s]
+  [DATA] rte      (nyu-mll/glue/rte) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/25000 [00:00<?, ? examples/s]
+Generating train split:   4%|▍         | 1000/25000 [00:00<00:02, 9961.77 examples/s]
+Generating train split: 100%|██████████| 25000/25000 [00:00<00:00, 131127.24 examples/s]
+
+Generating test split:   0%|          | 0/25000 [00:00<?, ? examples/s]
+Generating test split:  64%|██████▍   | 16000/25000 [00:00<00:00, 156364.22 examples/s]
+Generating test split: 100%|██████████| 25000/25000 [00:00<00:00, 190684.51 examples/s]
+
+Generating unsupervised split:   0%|          | 0/50000 [00:00<?, ? examples/s]
+Generating unsupervised split:  32%|███▏      | 16000/50000 [00:00<00:00, 149529.89 examples/s]
+Generating unsupervised split:  88%|████████▊ | 44000/50000 [00:00<00:00, 216151.41 examples/s]
+Generating unsupervised split: 100%|██████████| 50000/50000 [00:00<00:00, 212464.49 examples/s]
+  [DATA] imdb     (stanfordnlp/imdb) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/650000 [00:00<?, ? examples/s]
+Generating train split:   4%|▍         | 28000/650000 [00:00<00:02, 273378.13 examples/s]
+Generating train split:  12%|█▏        | 75000/650000 [00:00<00:01, 381508.15 examples/s]
+Generating train split:  19%|█▊        | 121000/650000 [00:00<00:01, 413416.75 examples/s]
+Generating train split:  28%|██▊       | 183000/650000 [00:00<00:01, 408111.91 examples/s]
+Generating train split:  34%|███▍      | 224000/650000 [00:00<00:01, 405249.24 examples/s]
+Generating train split:  42%|████▏     | 275000/650000 [00:00<00:00, 434495.20 examples/s]
+Generating train split:  53%|█████▎    | 342000/650000 [00:00<00:00, 434634.85 examples/s]
+Generating train split:  60%|█████▉    | 388000/650000 [00:00<00:00, 426334.79 examples/s]
+Generating train split:  67%|██████▋   | 436000/650000 [00:01<00:00, 414116.50 examples/s]
+Generating train split:  74%|███████▍  | 481000/650000 [00:01<00:00, 421933.26 examples/s]
+Generating train split:  84%|████████▍ | 548000/650000 [00:01<00:00, 426360.13 examples/s]
+Generating train split:  93%|█████████▎| 604000/650000 [00:01<00:00, 406474.52 examples/s]
+Generating train split: 100%|██████████| 650000/650000 [00:01<00:00, 416745.79 examples/s]
+
+Generating test split:   0%|          | 0/50000 [00:00<?, ? examples/s]
+Generating test split:  54%|█████▍    | 27000/50000 [00:00<00:00, 213700.72 examples/s]
+Generating test split: 100%|██████████| 50000/50000 [00:00<00:00, 286870.05 examples/s]
+  [DATA] yelp     (Yelp/yelp_review_full) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/200000 [00:00<?, ? examples/s]
+Generating train split:  23%|██▎       | 45185/200000 [00:00<00:00, 331932.69 examples/s]
+Generating train split:  43%|████▎     | 86523/200000 [00:00<00:00, 317728.66 examples/s]
+Generating train split:  64%|██████▍   | 128874/200000 [00:00<00:00, 334576.42 examples/s]
+Generating train split:  87%|████████▋ | 173783/200000 [00:00<00:00, 339416.51 examples/s]
+Generating train split: 100%|██████████| 200000/200000 [00:00<00:00, 338388.13 examples/s]
+
+Generating validation split:   0%|          | 0/5000 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 5000/5000 [00:00<00:00, 358536.55 examples/s]
+
+Generating test split:   0%|          | 0/5000 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 5000/5000 [00:00<00:00, 366148.47 examples/s]
+  [DATA] amazon   (SetFit/amazon_reviews_multi_en) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/67349 [00:00<?, ? examples/s]
+Generating train split:  59%|█████▉    | 40000/67349 [00:00<00:00, 392545.91 examples/s]
+Generating train split: 100%|██████████| 67349/67349 [00:00<00:00, 488819.91 examples/s]
+
+Generating validation split:   0%|          | 0/872 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 872/872 [00:00<00:00, 145332.32 examples/s]
+
+Generating test split:   0%|          | 0/1821 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 1821/1821 [00:00<00:00, 229584.81 examples/s]
+  [DATA] sst2     (nyu-mll/glue/sst2) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/560000 [00:00<?, ? examples/s]
+Generating train split:   7%|▋         | 38000/560000 [00:00<00:01, 368201.89 examples/s]
+Generating train split:  16%|█▌        | 88000/560000 [00:00<00:01, 441592.46 examples/s]
+Generating train split:  25%|██▌       | 141000/560000 [00:00<00:00, 480156.10 examples/s]
+Generating train split:  34%|███▍      | 193000/560000 [00:00<00:00, 493534.27 examples/s]
+Generating train split:  45%|████▍     | 251000/560000 [00:00<00:00, 352395.55 examples/s]
+Generating train split:  55%|█████▍    | 307000/560000 [00:00<00:00, 403981.53 examples/s]
+Generating train split:  66%|██████▌   | 370000/560000 [00:00<00:00, 462756.01 examples/s]
+Generating train split:  77%|███████▋  | 432000/560000 [00:00<00:00, 503453.77 examples/s]
+Generating train split:  88%|████████▊ | 493000/560000 [00:01<00:00, 530180.86 examples/s]
+Generating train split: 100%|██████████| 560000/560000 [00:01<00:00, 514707.39 examples/s]
+Generating train split: 100%|██████████| 560000/560000 [00:01<00:00, 471559.54 examples/s]
+
+Generating test split:   0%|          | 0/70000 [00:00<?, ? examples/s]
+Generating test split:  40%|████      | 28000/70000 [00:00<00:00, 217633.97 examples/s]
+Generating test split: 100%|██████████| 70000/70000 [00:00<00:00, 348645.42 examples/s]
+  [DATA] dbpedia  (fancyzhx/dbpedia_14) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/120000 [00:00<?, ? examples/s]
+Generating train split:  44%|████▍     | 53000/120000 [00:00<00:00, 517882.86 examples/s]
+Generating train split: 100%|██████████| 120000/120000 [00:00<00:00, 640218.99 examples/s]
+
+Generating test split:   0%|          | 0/7600 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 7600/7600 [00:00<00:00, 334962.54 examples/s]
+  [DATA] agnews   (fancyzhx/ag_news) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/27243 [00:00<?, ? examples/s]
+Generating train split:  51%|█████▏    | 14000/27243 [00:00<00:00, 126798.77 examples/s]
+Generating train split: 100%|██████████| 27243/27243 [00:00<00:00, 149081.85 examples/s]
+
+Generating validation split:   0%|          | 0/4848 [00:00<?, ? examples/s]
+Generating validation split: 100%|██████████| 4848/4848 [00:00<00:00, 174662.09 examples/s]
+
+Generating test split:   0%|          | 0/9693 [00:00<?, ? examples/s]
+Generating test split: 100%|██████████| 9693/9693 [00:00<00:00, 157722.69 examples/s]
+  [DATA] multirc  (aps/super_glue/multirc) | train=200 val=48 probe=16 test=100
+
+Generating train split:   0%|          | 0/1400000 [00:00<?, ? examples/s]
+Generating train split:   2%|▏         | 30000/1400000 [00:00<00:04, 287991.21 examples/s]
+Generating train split:   5%|▍         | 67000/1400000 [00:00<00:04, 331931.98 examples/s]
+Generating train split:   8%|▊         | 109000/1400000 [00:00<00:03, 368321.16 examples/s]
+Generating train split:  12%|█▏        | 168000/1400000 [00:00<00:03, 374578.86 examples/s]
+Generating train split:  15%|█▍        | 206000/1400000 [00:00<00:03, 375515.35 examples/s]
+Generating train split:  18%|█▊        | 247000/1400000 [00:00<00:03, 384069.75 examples/s]
+Generating train split:  21%|██        | 288000/1400000 [00:00<00:02, 387599.65 examples/s]
+Generating train split:  24%|██▎       | 329000/1400000 [00:00<00:02, 391368.62 examples/s]
+Generating train split:  28%|██▊       | 385000/1400000 [00:01<00:02, 381241.03 examples/s]
+Generating train split:  32%|███▏      | 445000/1400000 [00:01<00:02, 384817.42 examples/s]
+Generating train split:  35%|███▌      | 491000/1400000 [00:01<00:02, 401227.75 examples/s]
+Generating train split:  38%|███▊      | 536000/1400000 [00:01<00:02, 411223.47 examples/s]
+Generating train split:  43%|████▎     | 598000/1400000 [00:01<00:01, 409952.60 examples/s]
+Generating train split:  46%|████▌     | 641000/1400000 [00:01<00:01, 412986.44 examples/s]
+Generating train split:  49%|████▉     | 684000/1400000 [00:01<00:01, 414305.66 examples/s]
+Generating train split:  53%|█████▎    | 746000/1400000 [00:01<00:01, 387975.74 examples/s]
+Generating train split:  56%|█████▋    | 791000/1400000 [00:02<00:01, 401577.96 examples/s]
+Generating train split:  61%|██████    | 850000/1400000 [00:02<00:01, 395673.56 examples/s]
+Generating train split:  65%|██████▍   | 909000/1400000 [00:02<00:01, 391930.09 examples/s]
+Generating train split:  68%|██████▊   | 949000/1400000 [00:02<00:01, 391765.35 examples/s]
+Generating train split:  72%|███████▏  | 1008000/1400000 [00:02<00:01, 384970.76 examples/s]
+Generating train split:  76%|███████▌  | 1061000/1400000 [00:02<00:00, 372972.47 examples/s]
+Generating train split:  80%|███████▉  | 1117000/1400000 [00:02<00:00, 368693.99 examples/s]
+Generating train split:  84%|████████▎ | 1170000/1400000 [00:03<00:00, 361190.01 examples/s]
+Generating train split:  86%|████████▋ | 1208000/1400000 [00:03<00:00, 362922.95 examples/s]
+Generating train split:  89%|████████▉ | 1245000/1400000 [00:03<00:00, 361337.65 examples/s]
+Generating train split:  92%|█████████▏| 1285000/1400000 [00:03<00:00, 367552.45 examples/s]
+Generating train split:  94%|█████████▍| 1323000/1400000 [00:03<00:00, 367892.71 examples/s]
+Generating train split:  97%|█████████▋| 1363000/1400000 [00:03<00:00, 375012.73 examples/s]
+Generating train split: 100%|██████████| 1400000/1400000 [00:03<00:00, 382673.54 examples/s]
+
+Generating test split:   0%|          | 0/60000 [00:00<?, ? examples/s]
+Generating test split:  35%|███▌      | 21000/60000 [00:00<00:00, 206555.39 examples/s]
+Generating test split:  97%|█████████▋| 58000/60000 [00:00<00:00, 294912.56 examples/s]
+Generating test split: 100%|██████████| 60000/60000 [00:00<00:00, 282295.17 examples/s]
+  [DATA] yahoo    (community-datasets/yahoo_answers_topics) | train=200 val=48 probe=16 test=100
+  [Track4 K-L1] mean=50.62 KiB, max=55.87 KiB (raw 253.1 KiB) | raw=77.56% vs comp=77.90% (drop=-0.35pp) | DelSHA=0
+  [Track4 K-L2] K=10,000 | true_recall@1=96.50% (shortlist=96.50%) | median=3.652 ms | 500-del DelSHA=0 | C*Adm=0
+  [Track4 K-L3] cycles=100/100 | max_drift=0.000pp | gdpr_blocked=1 | gdpr_hot!=cold=0 | shrink_abs=+0.0433 (rel=+4.55)
+
+=== STAGE 4: NeurIPS 2026 CL-Bench 6-Domain Stateful-vs-Stateless Continual Gain ===
+  [CL-Bench] Source=PROTOCOL_REPLICATION_CL_BENCH_6DOMAINS_ARXIV_2606_05661 | gh_tasks=['AGENTS.md', '__init__.py', 'blind_spectrum_monitoring', 'codebase_adaptation', 'cohort_studies', 'database_exploration', 'exploitable_poker', 'sales_prediction', 'schedules.py', 'variants.py']
+  [CL-Bench Stateless BASE] avg_acc=0.00%
+  [SeqLoRA] 01/06 (clb_d1_codebase_adapt) | imm_acc=100.0%
+  [SeqLoRA] 02/06 (clb_d2_blind_spectrum) | imm_acc= 50.0%
+  [SeqLoRA] 03/06 (clb_d3_outbreak_cohort) | imm_acc=100.0%
+  [SeqLoRA] 04/06 (clb_d4_database_schema) | imm_acc=100.0%
+  [SeqLoRA] 05/06 (clb_d5_exploitable_poker) | imm_acc=100.0%
+  [SeqLoRA] 06/06 (clb_d6_demand_forecast) | imm_acc=  0.0%
+  [SeqLoRA] 01/06 (clb_d1_codebase_adapt) | imm_acc=  0.0%
+  [SeqLoRA] 02/06 (clb_d2_blind_spectrum) | imm_acc=  0.0%
+  [SeqLoRA] 03/06 (clb_d3_outbreak_cohort) | imm_acc=  0.0%
+  [SeqLoRA] 04/06 (clb_d4_database_schema) | imm_acc=  0.0%
+  [SeqLoRA] 05/06 (clb_d5_exploitable_poker) | imm_acc=  0.0%
+  [SeqLoRA] 06/06 (clb_d6_demand_forecast) | imm_acc=  0.0%
+  [CL-Bench SeqLoRA Ctrl]  Final=0.00% | Gain=+0.00pp | BWT=-90.00pp
+  [CL-Bench SeqLoRA Tuned] Final=0.00% | Gain=+0.00pp | BWT=+0.00pp
+/usr/local/lib/python3.12/dist-packages/torch/nn/modules/module.py:1794: FutureWarning: `past_key_values` is deprecated and will be removed in version 5.40.0 for `Qwen2ForCausalLM.forward`. Use `cache` instead.
+  return forward_call(*args, **kwargs)
+  [CL-Bench Jubilee] 1/6 (clb_d1_codebase_adapt) | imm=  0.0% | OURS_G_TORCH_KL(0.04,0.08)
+  [CL-Bench Jubilee] 2/6 (clb_d2_blind_spectrum) | imm=  0.0% | OURS_G_TORCH_KL(0.04,0.08)
+  [CL-Bench Jubilee] 3/6 (clb_d3_outbreak_cohort) | imm=  0.0% | OURS_G_TORCH_KL(0.04,0.08)
+  [CL-Bench Jubilee] 4/6 (clb_d4_database_schema) | imm=  0.0% | OURS_G_TORCH_KL(0.04,0.08)
+  [CL-Bench Jubilee] 5/6 (clb_d5_exploitable_poker) | imm=100.0% | OURS_G_TORCH_KL(0.04,0.08)
+  [CL-Bench Jubilee] 6/6 (clb_d6_demand_forecast) | imm=  0.0% | OURS_G_TORCH_KL(0.04,0.08)
+  [STAGE 4 DONE] Stateless BASE=0.0% | SeqLoRA=0.0% (Gain=+0.0pp) | Jubilee=16.7% (Gain=+16.7pp, BWT=+0.00pp, DelSHA=0)
+
+=== STAGE 5: Maxwell MW-E4 (5 Lazy int64 Limbs on CUDA) + Track 6 SR-47 ===
+  [STAGE 5 DONE] MW-E4 CUDA=16.706ms (485.4x vs CPU Kulisch, 169.94x vs native FP32 sum) | vsKulisch=0 | 16perms=0 | BF16ctrl=916483 | C6_SIGKILL_200=PASS (torn=0, ctrl=30)
+
+[WAVE2 COMPLETE] wall=1413.1s | peak_vram=18.76 GB | audit_raw=ACCEPT | audit_env=ACCEPT | sha=ef867a973e4da46f...

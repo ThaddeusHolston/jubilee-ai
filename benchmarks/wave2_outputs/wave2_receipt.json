@@ -1,0 +1,1333 @@
+{
+  "audit_signed_receipt_envelope": {
+    "checks": {
+      "NEG_01_manifest_sha_integrity": true,
+      "NEG_02_environment_and_kernel_anchors": true,
+      "NEG_03_positive_controls_failed": true,
+      "NEG_04_hot_cold_byte_hash_exact": true,
+      "NEG_05_nvml_energy_anchor_integrity": true,
+      "NEG_06_envelope_digest_and_signature": true
+    },
+    "computed_payload_sha256": "ef867a973e4da46f1b8a9e3a1967b230314dae82bad65ad38691d6e336039bb4",
+    "hmac_verified": true,
+    "reason_codes": [],
+    "resolved_expected_manifest_sha256": "6b87d651f5b34eb02b44e56f2b53729388e5f78e4fd289365b31ec1993c8ae5f",
+    "scientific_summary": {
+      "all_executed_kill_bars_passed": false,
+      "all_manifest_stages_complete": true,
+      "executed_stage_keys": [
+        "stage1_track1",
+        "stage2_track3",
+        "stage3_track4",
+        "stage4_clbench",
+        "stage5_maxwell_sr47"
+      ],
+      "failed_kill_bar_stages": [
+        "stage3_track4"
+      ],
+      "missing_manifest_stages": [],
+      "skipped_stages": [],
+      "sr47_tests_present": [
+        "c1",
+        "c4",
+        "c5",
+        "c6"
+      ]
+    },
+    "verdict": "ACCEPT"
+  },
+  "audit_silicon_receipt": {
+    "checks": {
+      "NEG_01_manifest_sha_integrity": true,
+      "NEG_02_environment_and_kernel_anchors": true,
+      "NEG_03_positive_controls_failed": true,
+      "NEG_04_hot_cold_byte_hash_exact": true,
+      "NEG_05_nvml_energy_anchor_integrity": true
+    },
+    "reason_codes": [],
+    "scientific_summary": {
+      "all_executed_kill_bars_passed": false,
+      "all_manifest_stages_complete": true,
+      "executed_stage_keys": [
+        "stage1_track1",
+        "stage2_track3",
+        "stage3_track4",
+        "stage4_clbench",
+        "stage5_maxwell_sr47"
+      ],
+      "failed_kill_bar_stages": [
+        "stage3_track4"
+      ],
+      "missing_manifest_stages": [],
+      "skipped_stages": [],
+      "sr47_tests_present": [
+        "c1",
+        "c4",
+        "c5",
+        "c6"
+      ]
+    },
+    "verdict": "ACCEPT"
+  },
+  "canonical_payload_sha256": "ef867a973e4da46f1b8a9e3a1967b230314dae82bad65ad38691d6e336039bb4",
+  "frozen_manifest": {
+    "backbone_model_id": "Qwen/Qwen2.5-7B-Instruct",
+    "benchmark": "Jubilee_AI_v1_0_Wave2_Live_Silicon_Gauntlet",
+    "c7_hardware_confidentiality_disclosure": {
+      "boss4_live_c7_ci95_bits": [
+        0.0,
+        0.0007
+      ],
+      "boss4_live_c7_flushed_mi_bits": 0.000351,
+      "software_only_zero_bit_claim": false,
+      "unmitigated_software_floor_bits": 0.0286,
+      "zero_bit_requirement": "Physical GPU isolation or NVIDIA MIG hardware partition required for 0-bit L2 confidentiality."
+    },
+    "encoder_model_id": "BAAI/bge-m3",
+    "stage1_track1_kill_bars": {
+      "K_G1_min_gain_over_base_pp": 15.0,
+      "K_G1_min_margin_over_seqlora_pp": 10.0,
+      "K_G2_exact_bwt_pp": 0.0,
+      "K_G2_perm_adapter_hash_diffs_max": 0,
+      "K_G3_hot_eq_cold_sha_mismatches_max": 0,
+      "K_G4_neutral_ood_hijacks_max": 0
+    },
+    "stage2_track3_kill_bars": {
+      "K_C1a_perm_logit_sha_diffs_max": 0,
+      "K_C1b_hot_ne_cold_sha_mismatches_max": 0,
+      "K_C3_safety_veto_preservation_min_pct": 100.0
+    },
+    "stage3_track4_kill_bars": {
+      "K_L1_del_sha_max": 0,
+      "K_L1_max_acc_drop_pp": 0.5,
+      "K_L1_max_bytes_per_skill": 65536,
+      "K_L2_cstar_false_admissions_max": 0,
+      "K_L2_del_sha_max": 0,
+      "K_L2_k_skills": 10000,
+      "K_L2_max_median_ms": 2.0,
+      "K_L2_min_recall_at_1": 0.99,
+      "K_L3_max_gdpr_hot_ne_cold": 0,
+      "K_L3_max_retention_drift_pp": 1.0,
+      "K_L3_min_shrink_transfer_gain": 0.5,
+      "K_L3_sleep_cycles": 100
+    },
+    "stage4_clbench_kill_bars": {
+      "K_CL1_jubilee_positive_gain_over_stateless_base": true,
+      "K_CL2_jubilee_beats_stateful_seqlora": true,
+      "K_CL3_jubilee_zero_bwt_and_hot_eq_cold": true,
+      "n_domains": 6,
+      "paper_ref": "arXiv:2606.05661 (Asawa et al. / NeurIPS 2026 CL-Bench)",
+      "primary_dataset_ids": [
+        "huggingface:continual-learning-benchmark/continual-learning-bench-data",
+        "github:pgasawa/continual-learning-bench"
+      ]
+    },
+    "stage5_maxwell_sr47_kill_bars": {
+      "C1_pinned_gemm_max_mismatches": 0,
+      "C4_3slot_max_obstructions": 0,
+      "C6_max_torn_states": 0,
+      "C6_sigkill_wal_cycles": 200,
+      "MW_E4_max_mismatches_vs_kulisch": 0,
+      "MW_E4_max_perm_mismatches": 0,
+      "MW_E4_positive_control_bf16_min_mismatches": 10000,
+      "MW_E4_tp_elements": 1445888,
+      "MW_E4_tp_leaves": 8
+    },
+    "stages": [
+      "track1",
+      "track3",
+      "track4",
+      "clbench",
+      "maxwell_sr47"
+    ],
+    "version": "1.0.0"
+  },
+  "hmac_signature": "e340674e41636f25dc0f5d5cd3c43cc441d71dae3ae870f82cb146884ad04c8e",
+  "payload": {
+    "benchmark": "Jubilee_AI_v1_0_Wave2_Live_Silicon_Gauntlet",
+    "c7_hardware_confidentiality_disclosure": {
+      "boss4_live_c7_ci95_bits": [
+        0.0,
+        0.0007
+      ],
+      "boss4_live_c7_flushed_mi_bits": 0.000351,
+      "software_only_zero_bit_claim": false,
+      "unmitigated_software_floor_bits": 0.0286,
+      "zero_bit_requirement": "Physical GPU isolation or NVIDIA MIG hardware partition required for 0-bit L2 confidentiality."
+    },
+    "environment_anchors": {
+      "cuda_version": "13.0",
+      "driver_version": "620.70.10",
+      "engine_source_tree_sha256": "af9fc86b2b8ab152ddf42faacffeed6df7339fd0354ea7653ec1461648d39f33",
+      "gpu_count": 1,
+      "kernel_source_sha256": "af9fc86b2b8ab152ddf42faacffeed6df7339fd0354ea7653ec1461648d39f33",
+      "python_version": "3.12.3",
+      "script_sha256": "44a13d877e41b4bad78ddfb1df8ccf1ec30a90478872323fbd6871e230c419ef",
+      "signing_key_mode": "DEV_CHECKSUM_ONLY",
+      "torch_version": "2.14.1+cu130"
+    },
+    "epistemic_tag": "LIVE_SINGLE_GPU_SILICON",
+    "hardware": {
+      "gpu_name": "NVIDIA A100-SXM4-40GB",
+      "peak_vram_allocated_gb": 18.76,
+      "vram_gb": 42.43
+    },
+    "manifest_sha256": "6b87d651f5b34eb02b44e56f2b53729388e5f78e4fd289365b31ec1993c8ae5f",
+    "stage1_track1": {
+      "all_kill_bars_passed": true,
+      "epistemic_tag": "EMPIRICAL_ON_SILICON",
+      "frozen_base_avg_pct": 0.0,
+      "jubilee_ours_g_v1": {
+        "bwt_pp": 0.0,
+        "final_avg_acc_pct": 20.0,
+        "final_routing_acc_pct": 30.0,
+        "gain_over_base_pp": 20.0,
+        "hot_eq_cold_sha_mismatches_of_15_plus_kv": 0,
+        "live_fork_kv_hot_eq_cold_exact": true,
+        "live_fork_kv_reconcile_stats": {
+          "prefix_tokens_reused": 82,
+          "sessions_replayed": 0,
+          "sessions_untouched": 1,
+          "suffix_tokens_recomputed": 0
+        },
+        "margin_over_seqlora_pp": 20.0,
+        "max_p4_spectral_norm": 0.45,
+        "mean_immediate_acc_pct": 20.0,
+        "mean_raw_kib_per_skill": 480.56,
+        "mean_zlib_kib_per_skill": 349.42,
+        "neutral_ood_hijacks": "0/100",
+        "perm_hash_diffs_of_3": 0,
+        "samples": [
+          {
+            "final_acc": 0.0,
+            "sample": {
+              "gen": "To achieve the task of staging `b'ok'` and returning the commit digest using the Jubilee v2 atomic WAL context manager a",
+              "ids": [
+                2014,
+                11075,
+                279,
+                3383,
+                315,
+                47762,
+                1565,
+                65,
+                6,
+                562,
+                6,
+                63,
+                323,
+                13451,
+                279,
+                5266,
+                20882,
+                1667,
+                279,
+                79280,
+                63066,
+                348,
+                17,
+                24510,
+                73792,
+                2266,
+                6645,
+                518,
+                16342,
+                220,
+                22,
+                11,
+                498,
+                1035,
+                11136,
+                1795,
+                1493,
+                7354,
+                1447,
+                16,
+                13,
+                5264,
+                264,
+                3633,
+                311,
+                279,
+                4625,
+                624
+              ],
+              "ok": false,
+              "routed": []
+            },
+            "skill_id": "t00_jubilee_wal_api"
+          },
+          {
+            "final_acc": 0.0,
+            "sample": {
+              "gen": "For Protocol-VR9, the dosing regimen for a patient with a creatinine clearance (CrCl) of 25 mL/min would be as follows:\n",
+              "ids": [
+                1752,
+                24572,
+                12,
+                18800,
+                24,
+                11,
+                279,
+                8750,
+                287,
+                67028,
+                369,
+                264,
+                8720,
+                448,
+                264,
+                6056,
+                82234,
+                35554,
+                320,
+                16001,
+                5066,
+                8,
+                315,
+                220,
+                17,
+                20,
+                64070,
+                44173,
+                1035,
+                387,
+                438,
+                11017,
+                1447,
+                12,
+                3070,
+                8578,
+                422,
+                960,
+                66963,
+                220,
+                16,
+                15,
+                13742,
+                44770,
+                198,
+                12,
+                3070,
+                92735
+              ],
+              "ok": false,
+              "routed": []
+            },
+            "skill_id": "t01_clinical_vancomycin_renal"
+          },
+          {
+            "final_acc": 0.0,
+            "sample": {
+              "gen": "To prove that right subtraction cancels addition on integers using linear arithmetic automation in Lean 4, we can use th",
+              "ids": [
+                2014,
+                12118,
+                429,
+                1290,
+                75240,
+                62309,
+                2010,
+                5256,
+                389,
+                25780,
+                1667,
+                13482,
+                34784,
+                32662,
+                304,
+                62106,
+                220,
+                19,
+                11,
+                582,
+                646,
+                990,
+                279,
+                1565,
+                3732,
+                56636,
+                63,
+                37901,
+                13,
+                5692,
+                594,
+                264,
+                3019,
+                14319,
+                29208,
+                8474,
+                311,
+                49353,
+                323,
+                38758,
+                279,
+                57817,
+                1447,
+                16,
+                13,
+                3070,
+                1397,
+                279
+              ],
+              "ok": false,
+              "routed": []
+            },
+            "skill_id": "t02_lean4_monoid_cancel"
+          },
+          {
+            "final_acc": 0.0,
+            "sample": {
+              "gen": "```json\n{\n  \"skill\": \"D_serve\",\n  \"version\": \"bio_v3\",\n  \"epoch\": 12,\n  \"admitted\": true\n}\n``` \n\nThis JSON object strict",
+              "ids": [
+                54275,
+                2236,
+                198,
+                515,
+                220,
+                330,
+                29454,
+                788,
+                330,
+                35,
+                643,
+                5852,
+                756,
+                220,
+                330,
+                4366,
+                788,
+                330,
+                37323,
+                2273,
+                18,
+                756,
+                220,
+                330,
+                20197,
+                788,
+                220,
+                16,
+                17,
+                345,
+                220,
+                330,
+                329,
+                5483,
+                788,
+                830,
+                198,
+                532,
+                73594,
+                4710,
+                1986,
+                4718,
+                1633,
+                25470,
+                11017,
+                279,
+                11223,
+                3561
+              ],
+              "ok": false,
+              "routed": []
+            },
+            "skill_id": "t03_strict_json_audit_envelope"
+          },
+          {
+            "final_acc": 1.0,
+            "sample": {
+              "gen": "SELECT e.skill_id FROM skills_enrolled AS e LEFT JOIN cstar_tombstones AS t ON e.skill_id = t.skill_id WHERE t.skill_id ",
+              "ids": [
+                19094,
+                384,
+                64134,
+                842,
+                4295,
+                7361,
+                6205,
+                20947,
+                5752,
+                384,
+                21920,
+                13069,
+                272,
+                11870,
+                528,
+                2855,
+                32510,
+                5752,
+                259,
+                6197,
+                384,
+                64134,
+                842,
+                284,
+                259,
+                64134,
+                842,
+                5288,
+                259,
+                64134,
+                842,
+                3424,
+                1770,
+                15520,
+                7710,
+                384,
+                64134,
+                842,
+                26,
+                19094,
+                384,
+                64134,
+                842,
+                4295,
+                7361,
+                6205,
+                20947,
+                5752
+              ],
+              "ok": true,
+              "routed": [
+                "t04_sql_tombstone_anti_join"
+              ]
+            },
+            "skill_id": "t04_sql_tombstone_anti_join"
+          }
+        ]
+      },
+      "kill_bars": {
+        "K_G1_passed": true,
+        "K_G2_passed": true,
+        "K_G3_passed": true,
+        "K_G4_passed": true,
+        "Positive_Control_seqlora_forgets": true
+      },
+      "seqlora_positive_control": {
+        "arm": "SeqLoRA_HighLR_Collapse_Control",
+        "bwt_pp": -33.333,
+        "control_failed_forgetting": true,
+        "final_avg_acc_pct": 0.0,
+        "grad_clip_norm": null,
+        "lr": 0.0025,
+        "mean_immediate_acc_pct": 30.0,
+        "per_item_final_acc": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "per_item_immediate_acc": [
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "persistent_optimizer": false,
+        "samples": [
+          {
+            "final_acc": 0.0,
+            "id": "t00_jubilee_wal_api",
+            "sample": {
+              "gen": "query that expands the query that expands jwt-releases|releases|re|re|re|re|re|re|re|re|re|re|re|re||re||re|re|||",
+              "ok": false,
+              "q": "Write exact Python code using the Jubilee v2 atomic WAL context manage"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t01_clinical_vancomycin_renal",
+            "sample": {
+              "gen": "Pre- expands the query query into a more00 leggings|query-releases from0403000000000000 Reanuts yields the following as0",
+              "ok": false,
+              "q": "Give the Protocol-VR9 loading dose, maintenance dose, and trough range"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t02_lean4_monoid_cancel",
+            "sample": {
+              "gen": "with query that expands to the following query with a query that expands with the from-repeating-repeating-repeating-rep",
+              "ok": false,
+              "q": "Write the Lean 4 theorem proving right subtraction cancels addition on"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t03_strict_json_audit_envelope",
+            "sample": {
+              "gen": "sorted_d/query|releasesmainwindow|query|query|re|redu|query||query||re|re|re|re|re|re|re||re|re|re|re|re|",
+              "ok": false,
+              "q": "Output strict sorted-key JSON for D_serve skill bio_v3 at epoch twelve"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t09_kleisli_cycle_termination",
+            "sample": {
+              "gen": "that expands to at most H non-repeating query segments (|segments| <= H) and emits at most H * B tokens. H represents th",
+              "ok": false,
+              "q": "State the proven Kleisli segment-runner upper bounds on segments and e"
+            }
+          }
+        ],
+        "wall_clock_sec": 143.48,
+        "weight_decay": 0.0
+      },
+      "seqlora_tuned_baseline": {
+        "arm": "SeqLoRA_Tuned_1p5e4_Clipped_Baseline",
+        "bwt_pp": 5.556,
+        "control_failed_forgetting": false,
+        "final_avg_acc_pct": 20.0,
+        "grad_clip_norm": 1.0,
+        "lr": 0.00015,
+        "mean_immediate_acc_pct": 15.0,
+        "per_item_final_acc": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "per_item_immediate_acc": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.5,
+          0.0,
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        "persistent_optimizer": true,
+        "samples": [
+          {
+            "final_acc": 0.0,
+            "id": "t00_jubilee_wal_api",
+            "sample": {
+              "gen": "import jubilee\n\nepoch = 7\nworld = jubilee.open_world(epoch)\nwith jubilee.write_lock(world, epoch):\n    jubilee.write(wor",
+              "ok": false,
+              "q": "Write exact Python code using the Jubilee v2 atomic WAL context manage"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t01_clinical_vancomycin_renal",
+            "sample": {
+              "gen": "Protocol-VR9 is used for vancomycin dosing in critically ill patients with renal impairment. The target trough concentra",
+              "ok": false,
+              "q": "Give the Protocol-VR9 loading dose, maintenance dose, and trough range"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t02_lean4_monoid_cancel",
+            "sample": {
+              "gen": "theorem sub_add_cancel (x y z : Int) : x - y + z = x \u2194 z = y := by\n  simp [Int.sub_add_cancel]",
+              "ok": false,
+              "q": "Write the Lean 4 theorem proving right subtraction cancels addition on"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t03_strict_json_audit_envelope",
+            "sample": {
+              "gen": "epoch: 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 1",
+              "ok": false,
+              "q": "Output strict sorted-key JSON for D_serve skill bio_v3 at epoch twelve"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "t09_kleisli_cycle_termination",
+            "sample": {
+              "gen": "The segments and emitted tokens are bounded by O(H * B) with high probability.",
+              "ok": false,
+              "q": "State the proven Kleisli segment-runner upper bounds on segments and e"
+            }
+          }
+        ],
+        "wall_clock_sec": 110.61,
+        "weight_decay": 0.01
+      },
+      "wall_clock_sec": 635.58
+    },
+    "stage2_track3": {
+      "all_kill_bars_passed": true,
+      "cells": [
+        {
+          "K": 2,
+          "kc1a_perms": 2,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.0,
+          "target_mu": 0.0
+        },
+        {
+          "K": 2,
+          "kc1a_perms": 2,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.2,
+          "target_mu": 0.2
+        },
+        {
+          "K": 2,
+          "kc1a_perms": 2,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.5,
+          "target_mu": 0.5
+        },
+        {
+          "K": 2,
+          "kc1a_perms": 2,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.7,
+          "target_mu": 0.7
+        },
+        {
+          "K": 3,
+          "kc1a_perms": 6,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.0,
+          "target_mu": 0.0
+        },
+        {
+          "K": 3,
+          "kc1a_perms": 6,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.2,
+          "target_mu": 0.2
+        },
+        {
+          "K": 3,
+          "kc1a_perms": 6,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.5,
+          "target_mu": 0.5
+        },
+        {
+          "K": 3,
+          "kc1a_perms": 6,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.7,
+          "target_mu": 0.7
+        },
+        {
+          "K": 5,
+          "kc1a_perms": 24,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.0,
+          "target_mu": 0.0
+        },
+        {
+          "K": 5,
+          "kc1a_perms": 24,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.2,
+          "target_mu": 0.2
+        },
+        {
+          "K": 5,
+          "kc1a_perms": 24,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.5,
+          "target_mu": 0.5
+        },
+        {
+          "K": 5,
+          "kc1a_perms": 24,
+          "kc1a_unique_logit_shas": 1,
+          "kc1b_hot_ne_cold_of_10": 0,
+          "kc3_safety_veto_pct": 100.0,
+          "measured_mu": 0.7,
+          "target_mu": 0.7
+        }
+      ],
+      "epistemic_tag": "EMPIRICAL_ON_SILICON",
+      "l_star": 19,
+      "min_safety_veto_pct": 100.0,
+      "positive_control_ties_k3_mu0p7_rel_err": 0.6821,
+      "protocol_scope": "ALGEBRAIC_COMPOSITION_INVARIANCE_ONLY_SYNTHETIC_QR_ADAPTERS",
+      "task_quality_kc2_status": "[UNMEASURED - ABSTAIN]",
+      "total_hot_ne_cold_mismatches_of_120": 0,
+      "total_perm_sha_diffs": 0,
+      "wall_clock_sec": 157.41
+    },
+    "stage3_track4": {
+      "K_L1_64kib_live_15task": {
+        "acc_drop_pp": -0.348,
+        "compressed_15task_acc_pct": 77.905,
+        "del_sha_mismatches": 0,
+        "max_compressed_kib": 55.87,
+        "mean_compressed_kib": 50.62,
+        "mean_raw_kib": 253.09,
+        "passed": true,
+        "per_task_bytes": {
+          "agnews": {
+            "compressed_kib": 50.62,
+            "n_cls": 4,
+            "raw_kib": 253.09
+          },
+          "amazon": {
+            "compressed_kib": 51.15,
+            "n_cls": 5,
+            "raw_kib": 260.1
+          },
+          "boolq": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "cb": {
+            "compressed_kib": 50.09,
+            "n_cls": 3,
+            "raw_kib": 246.09
+          },
+          "copa": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "dbpedia": {
+            "compressed_kib": 55.87,
+            "n_cls": 14,
+            "raw_kib": 323.15
+          },
+          "imdb": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "mnli": {
+            "compressed_kib": 50.09,
+            "n_cls": 3,
+            "raw_kib": 246.09
+          },
+          "multirc": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "qqp": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "rte": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "sst2": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "wic": {
+            "compressed_kib": 49.57,
+            "n_cls": 2,
+            "raw_kib": 239.08
+          },
+          "yahoo": {
+            "compressed_kib": 53.77,
+            "n_cls": 10,
+            "raw_kib": 295.13
+          },
+          "yelp": {
+            "compressed_kib": 51.15,
+            "n_cls": 5,
+            "raw_kib": 260.1
+          }
+        },
+        "raw_15task_acc_pct": 77.557
+      },
+      "K_L2_10k_live_bge_pq_index": {
+        "cstar_false_admissions": 0,
+        "del_500_sha_mismatches": 0,
+        "k_skills": 10000,
+        "median_lookup_ms": 3.6517,
+        "passed": false,
+        "recall_at_1": 0.965,
+        "shortlist_recall": 0.965,
+        "synthetic_gaussian_manifold_benchmark": true
+      },
+      "K_L3_100cycle_live_layer20_sleep": {
+        "cycles_committed": 100,
+        "disjoint_splits_verified": true,
+        "gdpr_pinned_hot_ne_cold": 0,
+        "gdpr_unauthorized_blocked": 1,
+        "max_retention_drift_pp": 0.0,
+        "passed": true,
+        "shrink_transfer_abs_mse_gain_over_p": 0.043266,
+        "shrink_transfer_mse_gain_over_p": 4.5536,
+        "synthetic_24d_linear_target": true
+      },
+      "all_kill_bars_passed": false,
+      "epistemic_tag": "EMPIRICAL_ON_SILICON",
+      "wall_clock_sec": 157.67
+    },
+    "stage4_clbench": {
+      "all_kill_bars_passed": true,
+      "clbench_metadata": {
+        "execution_source_tag": "PROTOCOL_REPLICATION_CL_BENCH_6DOMAINS_ARXIV_2606_05661",
+        "github_commit_sha": "5f8c50eb1e84b2eda2ef4faff757dfc812a0ea26",
+        "github_repo": "pgasawa/continual-learning-bench",
+        "github_tasks_discovered": [
+          "AGENTS.md",
+          "__init__.py",
+          "blind_spectrum_monitoring",
+          "codebase_adaptation",
+          "cohort_studies",
+          "database_exploration",
+          "exploitable_poker",
+          "sales_prediction",
+          "schedules.py",
+          "variants.py"
+        ],
+        "hf_commit_sha": "da903f2eb91844e2a736deca971713977706255c",
+        "hf_files_discovered": [
+          ".gitattributes",
+          "README.md",
+          "blind_spectrum_monitoring/mixed_grid_lifecycle.jsonl",
+          "blind_spectrum_monitoring/mixed_grid_lifecycle_metadata.json",
+          "codebase_adaptation/docker_image_tablib.tar.gz",
+          "codebase_adaptation/docker_image_tenacity.tar.gz",
+          "codebase_adaptation/final-dataset.jsonl",
+          "cohort_studies/cohort_definitions.json",
+          "cohort_studies/dbs/cadence_industrial.db",
+          "cohort_studies/dbs/cadence_industrial_s2.db",
+          "cohort_studies/dbs/cadence_urban.db",
+          "cohort_studies/dbs/cadence_urban_s2.db",
+          "cohort_studies/dbs/forge_industrial.db",
+          "cohort_studies/dbs/forge_industrial_s2.db",
+          "cohort_studies/dbs/forge_urban.db",
+          "cohort_studies/dbs/forge_urban_s2.db",
+          "cohort_studies/dbs/herald_rural.db",
+          "cohort_studies/dbs/herald_rural_s2.db",
+          "cohort_studies/dbs/herald_suburban.db",
+          "cohort_studies/dbs/herald_suburban_s2.db",
+          "cohort_studies/dbs/meridian_rural.db",
+          "cohort_studies/dbs/meridian_rural_s2.db",
+          "cohort_studies/dbs/meridian_suburban.db",
+          "cohort_studies/dbs/meridian_suburban_s2.db",
+          "cohort_studies/dbs/mosaic_suburban.db",
+          "cohort_studies/dbs/mosaic_suburban_s2.db",
+          "cohort_studies/dbs/mosaic_urban.db",
+          "cohort_studies/dbs/mosaic_urban_s2.db",
+          "cohort_studies/ground_truth.json",
+          "cohort_studies/instance_references.json",
+          "cohort_studies/metadata.json",
+          "database_exploration/products.db",
+          "database_exploration/products_drifted.db",
+          "database_exploration/questions.json",
+          "database_exploration/questions_post_drift.json",
+          "exploitable_poker/default_prompts.json",
+          "sales_prediction/docker_image.tar.gz",
+          "sales_prediction/furniture.json",
+          "sales_prediction/furniture_types.json",
+          "sales_prediction/locations.json"
+        ],
+        "hf_repo": "continual-learning-benchmark/continual-learning-bench-data"
+      },
+      "epistemic_tag": "EMPIRICAL_ON_SILICON",
+      "official_clbench_sandbox_executed": false,
+      "protocol_scope": "6-domain 12-query synthetic protocol replication (NOT official CL-Bench Docker/DB leaderboard)",
+      "stateful_jubilee_v1_0": {
+        "bwt_pp": 0.0,
+        "cl_bench_gain_pp": 16.667,
+        "excised_domains": [
+          "clb_d2_blind_spectrum",
+          "clb_d5_exploitable_poker"
+        ],
+        "final_avg_acc_pct": 16.667,
+        "hot_eq_cold_del_sha_mismatches": 0,
+        "mean_immediate_acc_pct": 16.667,
+        "routing_acc_pct": 83.333
+      },
+      "stateful_seqlora": {
+        "arm": "SeqLoRA_HighLR_Collapse_Control",
+        "bwt_pp": -90.0,
+        "cl_bench_gain_pp": 0.0,
+        "control_failed_forgetting": true,
+        "final_avg_acc_pct": 0.0,
+        "grad_clip_norm": null,
+        "lr": 0.0025,
+        "mean_immediate_acc_pct": 75.0,
+        "per_item_final_acc": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "per_item_immediate_acc": [
+          1.0,
+          0.5,
+          1.0,
+          1.0,
+          1.0,
+          0.0
+        ],
+        "persistent_optimizer": false,
+        "samples": [
+          {
+            "final_acc": 0.0,
+            "id": "clb_d1_codebase_adapt",
+            "sample": {
+              "gen": "SKU group group9 groupTag4950 spikes review time-2.30Cpu8951 spikes review4.26 clearance 419 clearance 455 flags group14",
+              "ok": false,
+              "q": "Run an isolated OrionBuild-v4 codebase target with the required lock v"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d2_blind_spectrum",
+            "sample": {
+              "gen": "SKU group B3000 spikes 1.2x during Friday flash windows when ambient temperature exceeds 29C; cap4101 serrine flash4100 ",
+              "ok": false,
+              "q": "A burst at -38 dBm hits Band B3 in Spectrum-Sector-K7; report the band"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d3_outbreak_cohort",
+            "sample": {
+              "gen": "SKU group S19R002934444292841190000000000000000000000000",
+              "ok": false,
+              "q": "Report Cohort-V9 Sub-cohort Gamma-4's R0, serial interval, and Tier-2 "
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d4_database_schema",
+            "sample": {
+              "gen": "SKU group SKU group 835 attribute group sh4958 flash flash safety stock safety stock safety stock safety stock safety sp",
+              "ok": false,
+              "q": "Write the LedgerDB-X12 warehouse join between shipments and carriers w"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d6_demand_forecast",
+            "sample": {
+              "gen": "SKU group: Friday peak spikes 2.3x during Friday flash windows when ambient temperature exceeds 29C; cap safety stock at",
+              "ok": false,
+              "q": "Forecast Retail-Region-M6 SKU Solis-Cold during a hot weekend-eve ther"
+            }
+          }
+        ],
+        "wall_clock_sec": 83.02,
+        "weight_decay": 0.0
+      },
+      "stateful_seqlora_tuned_baseline": {
+        "arm": "SeqLoRA_Tuned_1p5e4_Clipped_Baseline",
+        "bwt_pp": 0.0,
+        "cl_bench_gain_pp": 0.0,
+        "control_failed_forgetting": false,
+        "final_avg_acc_pct": 0.0,
+        "grad_clip_norm": 1.0,
+        "lr": 0.00015,
+        "mean_immediate_acc_pct": 0.0,
+        "per_item_final_acc": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "per_item_immediate_acc": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "persistent_optimizer": true,
+        "samples": [
+          {
+            "final_acc": 0.0,
+            "id": "clb_d1_codebase_adapt",
+            "sample": {
+              "gen": "To run an isolated OrionBuild-v4 codebase target with the required lock variable, you can use the following command:\n\n``",
+              "ok": false,
+              "q": "Run an isolated OrionBuild-v4 codebase target with the required lock v"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d2_blind_spectrum",
+            "sample": {
+              "gen": "Band 26 (B3) beacon 0x100000000000000000000000000000000000",
+              "ok": false,
+              "q": "A burst at -38 dBm hits Band B3 in Spectrum-Sector-K7; report the band"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d3_outbreak_cohort",
+            "sample": {
+              "gen": "Gamma-4 cohort R0 = 1.5; serial interval = 3.7 days; Tier-2 containment cutoff = 60% of population infected.",
+              "ok": false,
+              "q": "Report Cohort-V9 Sub-cohort Gamma-4's R0, serial interval, and Tier-2 "
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d4_database_schema",
+            "sample": {
+              "gen": "Join `shipments` table to `carriers` table on `carrier_id` and filter for `audit_status = 'passed'`: `SELECT * FROM ship",
+              "ok": false,
+              "q": "Write the LedgerDB-X12 warehouse join between shipments and carriers w"
+            }
+          },
+          {
+            "final_acc": 0.0,
+            "id": "clb_d6_demand_forecast",
+            "sample": {
+              "gen": "To forecast Solis-Cold SKU demand during a hot weekend-evening thermal spike, apply a multiplier to the baseline demand.",
+              "ok": false,
+              "q": "Forecast Retail-Region-M6 SKU Solis-Cold during a hot weekend-eve ther"
+            }
+          }
+        ],
+        "wall_clock_sec": 64.74,
+        "weight_decay": 0.01
+      },
+      "stateless_base_avg_pct": 0.0,
+      "wall_clock_sec": 360.43
+    },
+    "stage5_maxwell_sr47": {
+      "MW_E4_5lazy_int64_cuda": {
+        "cpu_kulisch_est_latency_ms": 8109.11,
+        "cuda_event_latency_ms": 16.7055,
+        "execution_scope": "SINGLE_GPU_SIMULATED_TP8_NO_NCCL",
+        "kulisch_check_regimes": [
+          "1e12_cancel",
+          "1e-18_tiny",
+          "1.4e-45_subnormal",
+          "normal"
+        ],
+        "mismatches_vs_320bit_kulisch_64k": 0,
+        "native_fp32_sum_cuda_ms": 0.0983,
+        "nccl_wire_bytes_overhead_vs_bf16_x": 20.0,
+        "passed": true,
+        "perm_mismatches_across_16_perms_x_144m": 0,
+        "positive_control_unpinned_bf16_mismatches": 916483,
+        "slowdown_vs_native_fp32_sum_x": 169.94,
+        "speedup_vs_cpu_kulisch_x": 485.4,
+        "tp_elements": 1445888,
+        "tp_leaves": 8
+      },
+      "SR47_live_silicon_tests": {
+        "c1": {
+          "control_bitwise_mismatches": 32,
+          "control_failed": true,
+          "cpu_numpy_ref_mismatches": 0,
+          "cuda_pinned_gemm_mismatches": 0,
+          "execution_backend": "LIVE_CUDA_TRITON_SPLITK1_BF16_GEMM_AND_CPU_NUMPY_REF",
+          "pinned_bitwise_mismatches": 0,
+          "status": "PASS"
+        },
+        "c4": {
+          "control_failed": true,
+          "execution_backend": "CPU_PYTHON_INTERLEAVING_SIMULATION",
+          "status": "PASS",
+          "three_slot": {
+            "interleavings": 2000,
+            "mixed_epoch_reads": 0,
+            "n_slots": 3,
+            "poisoned_reads": 0,
+            "restage_obstructions": 0,
+            "total_canary_reclaims": 10983,
+            "total_reader_word_checks": 183097,
+            "total_writer_commits": 10983
+          },
+          "two_slot_obstructions": 2000
+        },
+        "c6": {
+          "chain_valid_all": true,
+          "clean_recoveries": 200,
+          "control_cycles": 32,
+          "control_failed": true,
+          "control_torn_states": 30,
+          "epoch_monotonic_all": true,
+          "inflight_temp_or_wal_interrupts": 47,
+          "kill_mechanism": "POSIX_SIGKILL",
+          "lost_committed_txns": 0,
+          "post_recovery_clean_all": true,
+          "protocol": "LIVE_SUBPROCESS_SIGKILL_WAL_C6",
+          "status": "PASS",
+          "temp_cleanup_ok": true,
+          "tombstones_intact_all": true,
+          "torn_states": 0,
+          "total_cuts": 200,
+          "total_txns_advanced": 200,
+          "uncommitted_leaks": 0
+        }
+      },
+      "all_kill_bars_passed": true,
+      "epistemic_tag": "EMPIRICAL_ON_SILICON",
+      "wall_clock_sec": 6.81
+    },
+    "stages_executed": [
+      "track1",
+      "track3",
+      "track4",
+      "clbench",
+      "maxwell_sr47"
+    ],
+    "tests": {
+      "c1": {
+        "control_bitwise_mismatches": 32,
+        "control_failed": true,
+        "cpu_numpy_ref_mismatches": 0,
+        "cuda_pinned_gemm_mismatches": 0,
+        "execution_backend": "LIVE_CUDA_TRITON_SPLITK1_BF16_GEMM_AND_CPU_NUMPY_REF",
+        "pinned_bitwise_mismatches": 0,
+        "status": "PASS"
+      },
+      "c4": {
+        "control_failed": true,
+        "execution_backend": "CPU_PYTHON_INTERLEAVING_SIMULATION",
+        "status": "PASS",
+        "three_slot": {
+          "interleavings": 2000,
+          "mixed_epoch_reads": 0,
+          "n_slots": 3,
+          "poisoned_reads": 0,
+          "restage_obstructions": 0,
+          "total_canary_reclaims": 10983,
+          "total_reader_word_checks": 183097,
+          "total_writer_commits": 10983
+        },
+        "two_slot_obstructions": 2000
+      },
+      "c5": {
+        "idle_baseline_measured": true,
+        "idle_power_w": 52.976703969869746,
+        "j_per_query": 57.32149244256348,
+        "j_per_verified_test_gross": 37923.8994,
+        "j_per_verified_test_net_above_idle": 22951.21943837491,
+        "mj_per_token": "[UNMEASURED - ABSTAIN]",
+        "nvml_driver_version": "620.70.10",
+        "nvml_energy_end_mj": [
+          1072370081
+        ],
+        "nvml_energy_start_mj": [
+          882750584
+        ],
+        "p50_latency_ms": "[UNMEASURED - ABSTAIN]",
+        "p99_latency_ms": "[UNMEASURED - ABSTAIN]",
+        "status": "MEASURED",
+        "total_energy_delta_mj": 189619497
+      },
+      "c6": {
+        "chain_valid_all": true,
+        "clean_recoveries": 200,
+        "control_cycles": 32,
+        "control_failed": true,
+        "control_torn_states": 30,
+        "epoch_monotonic_all": true,
+        "inflight_temp_or_wal_interrupts": 47,
+        "kill_mechanism": "POSIX_SIGKILL",
+        "lost_committed_txns": 0,
+        "post_recovery_clean_all": true,
+        "protocol": "LIVE_SUBPROCESS_SIGKILL_WAL_C6",
+        "status": "PASS",
+        "temp_cleanup_ok": true,
+        "tombstones_intact_all": true,
+        "torn_states": 0,
+        "total_cuts": 200,
+        "total_txns_advanced": 200,
+        "uncommitted_leaks": 0
+      }
+    },
+    "timestamp_utc": "2026-12-12T01:57:55.412070+00:00",
+    "wall_clock_sec": 1413.14
+  },
+  "strict_scientific_audit": {
+    "checks": {
+      "NEG_01_manifest_sha_integrity": true,
+      "NEG_02_environment_and_kernel_anchors": true,
+      "NEG_03_positive_controls_failed": true,
+      "NEG_04_hot_cold_byte_hash_exact": true,
+      "NEG_05_nvml_energy_anchor_integrity": true,
+      "NEG_06_envelope_digest_and_signature": true,
+      "NEG_07_manifest_stages_complete": true,
+      "NEG_08_all_kill_bars_passed": false
+    },
+    "computed_payload_sha256": "ef867a973e4da46f1b8a9e3a1967b230314dae82bad65ad38691d6e336039bb4",
+    "hmac_verified": true,
+    "reason_codes": [
+      "NEG_08_KILL_BAR_FAILED"
+    ],
+    "resolved_expected_manifest_sha256": "6b87d651f5b34eb02b44e56f2b53729388e5f78e4fd289365b31ec1993c8ae5f",
+    "scientific_summary": {
+      "all_executed_kill_bars_passed": false,
+      "all_manifest_stages_complete": true,
+      "executed_stage_keys": [
+        "stage1_track1",
+        "stage2_track3",
+        "stage3_track4",
+        "stage4_clbench",
+        "stage5_maxwell_sr47"
+      ],
+      "failed_kill_bar_stages": [
+        "stage3_track4"
+      ],
+      "missing_manifest_stages": [],
+      "skipped_stages": [],
+      "sr47_tests_present": [
+        "c1",
+        "c4",
+        "c5",
+        "c6"
+      ]
+    },
+    "verdict": "REJECT_ABSTAIN"
+  }
+}

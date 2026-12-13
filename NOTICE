@@ -1,0 +1,12 @@
+Jubilee AI (jubilee-ai)
+Copyright 2026 Thaddeus Holston
+
+This product includes software, formal Lean 4 specifications, and documentation
+originally authored by Thaddeus Holston as part of the Jubilee Continual Learning
+Engine project (https://github.com/ThaddeusHolston/jubilee-ai).
+
+Third-Party Scripture Notice (Excluded from Apache-2.0 License):
+Scripture quotations marked "(NIV)" in repository documentation are taken from
+The Holy Bible, New International Version(R) NIV(R), Copyright (c) 1973, 1978,
+1984, 2011 by Biblica, Inc., used with permission, and are excluded from the
+Apache License, Version 2.0.

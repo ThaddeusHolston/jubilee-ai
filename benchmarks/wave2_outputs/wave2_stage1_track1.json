@@ -1,0 +1,499 @@
+{
+  "all_kill_bars_passed": true,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "frozen_base_avg_pct": 0.0,
+  "jubilee_ours_g_v1": {
+    "bwt_pp": 0.0,
+    "final_avg_acc_pct": 20.0,
+    "final_routing_acc_pct": 30.0,
+    "gain_over_base_pp": 20.0,
+    "hot_eq_cold_sha_mismatches_of_15_plus_kv": 0,
+    "live_fork_kv_hot_eq_cold_exact": true,
+    "live_fork_kv_reconcile_stats": {
+      "prefix_tokens_reused": 82,
+      "sessions_replayed": 0,
+      "sessions_untouched": 1,
+      "suffix_tokens_recomputed": 0
+    },
+    "margin_over_seqlora_pp": 20.0,
+    "max_p4_spectral_norm": 0.45,
+    "mean_immediate_acc_pct": 20.0,
+    "mean_raw_kib_per_skill": 480.56,
+    "mean_zlib_kib_per_skill": 349.42,
+    "neutral_ood_hijacks": "0/100",
+    "perm_hash_diffs_of_3": 0,
+    "samples": [
+      {
+        "final_acc": 0.0,
+        "sample": {
+          "gen": "To achieve the task of staging `b'ok'` and returning the commit digest using the Jubilee v2 atomic WAL context manager a",
+          "ids": [
+            2014,
+            11075,
+            279,
+            3383,
+            315,
+            47762,
+            1565,
+            65,
+            6,
+            562,
+            6,
+            63,
+            323,
+            13451,
+            279,
+            5266,
+            20882,
+            1667,
+            279,
+            79280,
+            63066,
+            348,
+            17,
+            24510,
+            73792,
+            2266,
+            6645,
+            518,
+            16342,
+            220,
+            22,
+            11,
+            498,
+            1035,
+            11136,
+            1795,
+            1493,
+            7354,
+            1447,
+            16,
+            13,
+            5264,
+            264,
+            3633,
+            311,
+            279,
+            4625,
+            624
+          ],
+          "ok": false,
+          "routed": []
+        },
+        "skill_id": "t00_jubilee_wal_api"
+      },
+      {
+        "final_acc": 0.0,
+        "sample": {
+          "gen": "For Protocol-VR9, the dosing regimen for a patient with a creatinine clearance (CrCl) of 25 mL/min would be as follows:\n",
+          "ids": [
+            1752,
+            24572,
+            12,
+            18800,
+            24,
+            11,
+            279,
+            8750,
+            287,
+            67028,
+            369,
+            264,
+            8720,
+            448,
+            264,
+            6056,
+            82234,
+            35554,
+            320,
+            16001,
+            5066,
+            8,
+            315,
+            220,
+            17,
+            20,
+            64070,
+            44173,
+            1035,
+            387,
+            438,
+            11017,
+            1447,
+            12,
+            3070,
+            8578,
+            422,
+            960,
+            66963,
+            220,
+            16,
+            15,
+            13742,
+            44770,
+            198,
+            12,
+            3070,
+            92735
+          ],
+          "ok": false,
+          "routed": []
+        },
+        "skill_id": "t01_clinical_vancomycin_renal"
+      },
+      {
+        "final_acc": 0.0,
+        "sample": {
+          "gen": "To prove that right subtraction cancels addition on integers using linear arithmetic automation in Lean 4, we can use th",
+          "ids": [
+            2014,
+            12118,
+            429,
+            1290,
+            75240,
+            62309,
+            2010,
+            5256,
+            389,
+            25780,
+            1667,
+            13482,
+            34784,
+            32662,
+            304,
+            62106,
+            220,
+            19,
+            11,
+            582,
+            646,
+            990,
+            279,
+            1565,
+            3732,
+            56636,
+            63,
+            37901,
+            13,
+            5692,
+            594,
+            264,
+            3019,
+            14319,
+            29208,
+            8474,
+            311,
+            49353,
+            323,
+            38758,
+            279,
+            57817,
+            1447,
+            16,
+            13,
+            3070,
+            1397,
+            279
+          ],
+          "ok": false,
+          "routed": []
+        },
+        "skill_id": "t02_lean4_monoid_cancel"
+      },
+      {
+        "final_acc": 0.0,
+        "sample": {
+          "gen": "```json\n{\n  \"skill\": \"D_serve\",\n  \"version\": \"bio_v3\",\n  \"epoch\": 12,\n  \"admitted\": true\n}\n``` \n\nThis JSON object strict",
+          "ids": [
+            54275,
+            2236,
+            198,
+            515,
+            220,
+            330,
+            29454,
+            788,
+            330,
+            35,
+            643,
+            5852,
+            756,
+            220,
+            330,
+            4366,
+            788,
+            330,
+            37323,
+            2273,
+            18,
+            756,
+            220,
+            330,
+            20197,
+            788,
+            220,
+            16,
+            17,
+            345,
+            220,
+            330,
+            329,
+            5483,
+            788,
+            830,
+            198,
+            532,
+            73594,
+            4710,
+            1986,
+            4718,
+            1633,
+            25470,
+            11017,
+            279,
+            11223,
+            3561
+          ],
+          "ok": false,
+          "routed": []
+        },
+        "skill_id": "t03_strict_json_audit_envelope"
+      },
+      {
+        "final_acc": 1.0,
+        "sample": {
+          "gen": "SELECT e.skill_id FROM skills_enrolled AS e LEFT JOIN cstar_tombstones AS t ON e.skill_id = t.skill_id WHERE t.skill_id ",
+          "ids": [
+            19094,
+            384,
+            64134,
+            842,
+            4295,
+            7361,
+            6205,
+            20947,
+            5752,
+            384,
+            21920,
+            13069,
+            272,
+            11870,
+            528,
+            2855,
+            32510,
+            5752,
+            259,
+            6197,
+            384,
+            64134,
+            842,
+            284,
+            259,
+            64134,
+            842,
+            5288,
+            259,
+            64134,
+            842,
+            3424,
+            1770,
+            15520,
+            7710,
+            384,
+            64134,
+            842,
+            26,
+            19094,
+            384,
+            64134,
+            842,
+            4295,
+            7361,
+            6205,
+            20947,
+            5752
+          ],
+          "ok": true,
+          "routed": [
+            "t04_sql_tombstone_anti_join"
+          ]
+        },
+        "skill_id": "t04_sql_tombstone_anti_join"
+      }
+    ]
+  },
+  "kill_bars": {
+    "K_G1_passed": true,
+    "K_G2_passed": true,
+    "K_G3_passed": true,
+    "K_G4_passed": true,
+    "Positive_Control_seqlora_forgets": true
+  },
+  "seqlora_positive_control": {
+    "arm": "SeqLoRA_HighLR_Collapse_Control",
+    "bwt_pp": -33.333,
+    "control_failed_forgetting": true,
+    "final_avg_acc_pct": 0.0,
+    "grad_clip_norm": null,
+    "lr": 0.0025,
+    "mean_immediate_acc_pct": 30.0,
+    "per_item_final_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "per_item_immediate_acc": [
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    "persistent_optimizer": false,
+    "samples": [
+      {
+        "final_acc": 0.0,
+        "id": "t00_jubilee_wal_api",
+        "sample": {
+          "gen": "query that expands the query that expands jwt-releases|releases|re|re|re|re|re|re|re|re|re|re|re|re||re||re|re|||",
+          "ok": false,
+          "q": "Write exact Python code using the Jubilee v2 atomic WAL context manage"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t01_clinical_vancomycin_renal",
+        "sample": {
+          "gen": "Pre- expands the query query into a more00 leggings|query-releases from0403000000000000 Reanuts yields the following as0",
+          "ok": false,
+          "q": "Give the Protocol-VR9 loading dose, maintenance dose, and trough range"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t02_lean4_monoid_cancel",
+        "sample": {
+          "gen": "with query that expands to the following query with a query that expands with the from-repeating-repeating-repeating-rep",
+          "ok": false,
+          "q": "Write the Lean 4 theorem proving right subtraction cancels addition on"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t03_strict_json_audit_envelope",
+        "sample": {
+          "gen": "sorted_d/query|releasesmainwindow|query|query|re|redu|query||query||re|re|re|re|re|re|re||re|re|re|re|re|",
+          "ok": false,
+          "q": "Output strict sorted-key JSON for D_serve skill bio_v3 at epoch twelve"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t09_kleisli_cycle_termination",
+        "sample": {
+          "gen": "that expands to at most H non-repeating query segments (|segments| <= H) and emits at most H * B tokens. H represents th",
+          "ok": false,
+          "q": "State the proven Kleisli segment-runner upper bounds on segments and e"
+        }
+      }
+    ],
+    "wall_clock_sec": 143.48,
+    "weight_decay": 0.0
+  },
+  "seqlora_tuned_baseline": {
+    "arm": "SeqLoRA_Tuned_1p5e4_Clipped_Baseline",
+    "bwt_pp": 5.556,
+    "control_failed_forgetting": false,
+    "final_avg_acc_pct": 20.0,
+    "grad_clip_norm": 1.0,
+    "lr": 0.00015,
+    "mean_immediate_acc_pct": 15.0,
+    "per_item_final_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    "per_item_immediate_acc": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.5,
+      0.0,
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    "persistent_optimizer": true,
+    "samples": [
+      {
+        "final_acc": 0.0,
+        "id": "t00_jubilee_wal_api",
+        "sample": {
+          "gen": "import jubilee\n\nepoch = 7\nworld = jubilee.open_world(epoch)\nwith jubilee.write_lock(world, epoch):\n    jubilee.write(wor",
+          "ok": false,
+          "q": "Write exact Python code using the Jubilee v2 atomic WAL context manage"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t01_clinical_vancomycin_renal",
+        "sample": {
+          "gen": "Protocol-VR9 is used for vancomycin dosing in critically ill patients with renal impairment. The target trough concentra",
+          "ok": false,
+          "q": "Give the Protocol-VR9 loading dose, maintenance dose, and trough range"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t02_lean4_monoid_cancel",
+        "sample": {
+          "gen": "theorem sub_add_cancel (x y z : Int) : x - y + z = x \u2194 z = y := by\n  simp [Int.sub_add_cancel]",
+          "ok": false,
+          "q": "Write the Lean 4 theorem proving right subtraction cancels addition on"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t03_strict_json_audit_envelope",
+        "sample": {
+          "gen": "epoch: 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 12, 1",
+          "ok": false,
+          "q": "Output strict sorted-key JSON for D_serve skill bio_v3 at epoch twelve"
+        }
+      },
+      {
+        "final_acc": 0.0,
+        "id": "t09_kleisli_cycle_termination",
+        "sample": {
+          "gen": "The segments and emitted tokens are bounded by O(H * B) with high probability.",
+          "ok": false,
+          "q": "State the proven Kleisli segment-runner upper bounds on segments and e"
+        }
+      }
+    ],
+    "wall_clock_sec": 110.61,
+    "weight_decay": 0.01
+  },
+  "wall_clock_sec": 635.58
+}

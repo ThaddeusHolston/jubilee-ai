@@ -1,0 +1,33 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Packaging & build artifacts (never commit prebuilt dist/ or build/)
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+
+# Local virtual environments & smoke artifacts
+.venv/
+.venv_*/
+venv/
+env/
+verify_smoke.json
+
+# Lean / Lake build cache
+.lake/
+*.olean
+*.ilean
+*.trace
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
