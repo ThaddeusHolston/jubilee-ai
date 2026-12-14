@@ -243,7 +243,7 @@ I am deeply grateful to the professors, instructors, teaching assistants, teache
 - **Mrs. Debra Walton** (Sunderland Elementary School) — my wonderful second-grade English teacher.
 - **Ms. Amy Williams** and **Ms. Stevens** (Sunderland Elementary School) — my third-grade teachers; thank you both for teaching and supporting me.
 - **Mr. Dave Walton** — directed the elementary school plays, including *Beauty and the Beast*.
-- **Mrs. Bylan**, **Mrs. Ellis**, and **Mrs. Ostenso** — thank you all for helping me mature.
+- **Mrs. Bylan**, **Mrs. Ostenso**, and **Mrs. Ellis** — thank you all for being kind, teaching well, and helping me mature.
 - **Mrs. Melissa Sydnor** and **Mrs. Theresa Young** (Sunderland Elementary School SMECO Elementary Mathematics Challenge coaches) — thank you both for coaching and running those awesome elementary math challenges!
 - **Elementary School Friends:** **Connor**, **Carsten**, **Jack**, and **Caleb** — thank you for being such great friends.
 
