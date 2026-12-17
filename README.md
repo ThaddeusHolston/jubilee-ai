@@ -192,6 +192,16 @@ Every theorem compiled in Lean 4 across **Jubilee** stands strictly on standard 
 
 ---
 
+## Unified 3-Pillar Ecosystem (`Read · Steer · Prove & Erase`)
+
+| Pillar | Role | Public Home |
+|---|---|---|
+| **Jubilee AI (`jubilee_ai`)** (`Apache-2.0`) | **Prove & Erase** — Formally verified continual learning & exact `DelSHA == 0` unlearning core (`271` Lean 4.36.0 modules, `11,179` public theorems) | [`jubileecert/jubilee-ai`](https://github.com/jubileecert/jubilee-ai) *(this repo)* |
+| **Jubilee Cert** (`Commercial`) | **Deploy & Audit** — Self-hosted VPC unlearning runtime, compliance certificates, `Sticky C*` tombstones & zero-upload offline Ed25519 verifier | [`jubileecert.com`](https://jubileecert.com) · [`jubileecert.com/verify`](https://jubileecert.com/verify/) |
+| **Project Glasswing & Jubilee Savant** (`MIT`) | **Read & Steer** — Non-destructive neural crystallography (`25M → 763B`), geometry-guided causal steering (`Jubilee Savant`), and zero-float `.gcry` quantum/fusion silicon (`12` Pure-Init Lean 4.37.0 modules, `259` theorems) | [`ThaddeusHolston/glasswing`](https://github.com/ThaddeusHolston/glasswing) |
+
+---
+
 ## Acknowledgments
 
 I am deeply grateful to God, who is Jesus Christ, the King of Kings and Lord of Lords, for His providence, guidance, and grace throughout the development of **Jubilee** (`jubilee_ai`). _Soli Deo Gloria._
@@ -212,7 +222,7 @@ I am deeply grateful to God, who is Jesus Christ, the King of Kings and Lord of 
 
 I am also deeply grateful to **my care team at Walter Reed National Military Medical Center (WRNMMC)** — including **Dr. Harshita Saxena, MD**, and the physicians, cardiologists, allergists, specialists, and medical staff there — for listening carefully, taking my health seriously, and watching over and caring for me throughout the development of this project.
 
-For the complete personal acknowledgments and conceptual origins, see **[ORIGINS_AND_ACKNOWLEDGEMENTS.md](https://github.com/ThaddeusHolston/jubilee-ai/blob/main/ORIGINS_AND_ACKNOWLEDGEMENTS.md)**.
+For the complete personal acknowledgments and conceptual origins, see **[ORIGINS_AND_ACKNOWLEDGEMENTS.md](ORIGINS_AND_ACKNOWLEDGEMENTS.md)**.
 
 ### Authorship, Engineering Methodology & AI Attribution Ledger (Critical vs. Supportive Scope)
 
