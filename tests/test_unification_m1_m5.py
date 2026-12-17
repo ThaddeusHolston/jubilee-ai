@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 import math
+import os
 import pathlib
 import random
 import re
@@ -35,7 +36,7 @@ import numpy as np
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
-if str(SRC_DIR) not in sys.path:
+if os.environ.get("JUBILEE_TEST_INSTALLED") != "1" and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from jubilee_ai import (
@@ -265,15 +266,22 @@ class TestUnificationM1M5(unittest.TestCase):
             self.assertEqual(reloaded.typed_audit_digest(), expected_digest)
             self.assertEqual(len(reloaded.events), len(led.events))
 
-            # Verify events.wal contains CATHDEL1 deltas; torn EOF tail recovers cleanly to sk_tail_1
+            # Verify events.wal contains CATHDEL1 deltas:
+            # (a) Appending torn UNCOMMITTED EOF bytes after committed sk_tail_2 recovers cleanly to sk_tail_2;
+            # (b) Truncating/flipping a COMMITTED tail frame violates authenticated HWM tip -> fails closed!
             ewal = pathlib.Path(td) / "events.wal"
             self.assertTrue(ewal.exists())
             orig_bytes = ewal.read_bytes()
             self.assertTrue(orig_bytes.startswith(b"CATHDEL1"))
-            ewal.write_bytes(orig_bytes[:-10])
+            ewal.write_bytes(orig_bytes + b"CATHDEL1\x00\x01\x02TORN_UNCOMMITTED_TAIL")
             torn_recovered = TwoWorldLedger.load(td, root_credential=root)
             self.assertTrue(torn_recovered.verify_chain())
-            self.assertEqual(torn_recovered.typed_audit_digest(), digest_after_tail1)
+            self.assertEqual(torn_recovered.typed_audit_digest(), expected_digest)
+
+            # Truncating an ALREADY-COMMITTED delta frame violates `recovered_tip_exact` -> MUST fail closed!
+            ewal.write_bytes(orig_bytes[:-10])
+            with self.assertRaises(ValueError):
+                TwoWorldLedger.load(td, root_credential=root)
 
             # Mid-log byte flip in frame 1 MUST fail closed with ValueError!
             tampered = bytearray(orig_bytes)
@@ -316,15 +324,17 @@ class TestUnificationM1M5(unittest.TestCase):
         self.assertEqual(len(set(encoded)), len(distinct_vals), "TLV encoding collision detected!")
         self.assertEqual(len(set(digests)), len(distinct_vals), "TLV SHA-256 collision detected!")
 
-        # Canonical invariances: -0.0 == +0.0, set order, dict key order, tuple == list
+        # Canonical invariances (-0.0 == +0.0, set/dict order) & strict container type injectivity
         self.assertEqual(encode_typed_tlv(-0.0), encode_typed_tlv(0.0))
         self.assertEqual(
             encode_typed_tlv(np.array([-0.0, 2.0], dtype=np.float64)),
             encode_typed_tlv(np.array([0.0, 2.0], dtype=np.float64)),
         )
-        self.assertEqual(encode_typed_tlv(frozenset({3, 1, 2})), encode_typed_tlv({2, 3, 1}))
+        self.assertEqual(encode_typed_tlv(frozenset({3, 1, 2})), encode_typed_tlv(frozenset({2, 3, 1})))
+        self.assertEqual(encode_typed_tlv({3, 1, 2}), encode_typed_tlv({2, 3, 1}))
+        self.assertNotEqual(encode_typed_tlv(frozenset({1, 2})), encode_typed_tlv({1, 2}))
         self.assertEqual(encode_typed_tlv({"b": 1, "a": 2}), encode_typed_tlv({"a": 2, "b": 1}))
-        self.assertEqual(encode_typed_tlv((1, 2)), encode_typed_tlv([1, 2]))
+        self.assertNotEqual(encode_typed_tlv((1, 2)), encode_typed_tlv([1, 2]))
 
         # Fail-closed rejections: NaN, Inf, non-str dict keys, object arrays, unsupported objects
         for bad_v in (float("nan"), float("inf"), float("-inf"), {1: "a"}, np.array([np.nan]), np.array(["a"], dtype=object), object()):
@@ -474,7 +484,7 @@ class TestUnificationM1M5(unittest.TestCase):
             )
             self.assertEqual(
                 validate_structured_role_request(req, authorized_entities=auth),
-                "transfer:checking->savings",
+                '{"dst":"savings","op":"transfer","src":"checking"}',
             )
 
         # Fail-closed rejections: self-transfer, unauthorized entity, stealth chars, bad op, non-request
@@ -529,16 +539,16 @@ class TestUnificationM1M5(unittest.TestCase):
                     self.assertNotIn(top, forbidden_top_imports, f"Top-level from-import {top} in {pyf.name}")
 
     # ------------------------------------------------------------------
-    # Auto-Verified 10-Module Lean 4.36.0 Escape-Hatch & Doc-Count Lock
+    # Auto-Verified 271-Module Lean 4.36.0 Escape-Hatch & Doc-Count Lock
     # ------------------------------------------------------------------
     def test_08_all_10_lean_modules_zero_escape_hatches_and_doc_count_lock(self) -> None:
         lean_files = sorted(
             [REPO_ROOT / "LemmaCPlusVerified.lean"] + list((REPO_ROOT / "lean").glob("*.lean")),
             key=lambda p: p.name,
         )
-        self.assertEqual(len(lean_files), 10, f"Expected 10 Lean modules, found {[p.name for p in lean_files]}")
+        self.assertEqual(len(lean_files), 271, f"Expected 271 Lean modules, found {[p.name for p in lean_files]}")
 
-        decl_pat = re.compile(r"(?m)^(?:(private)\s+)?(theorem|lemma)\s+([A-Za-z0-9_']+)")
+        decl_pat = re.compile(r"(?m)^[ \t]*(?:(private)\s+)?(theorem|lemma)\s+([A-Za-z0-9_']+)")
         escape_pat = re.compile(r"\b(sorry|axiom|native_decide|implemented_by)\b")
         pub_total = 0
         all_total = 0
@@ -569,33 +579,86 @@ class TestUnificationM1M5(unittest.TestCase):
             else:
                 pure_init_files.append(rel)
 
-        self.assertEqual(len(pure_init_files), 6)
-        self.assertEqual(len(mathlib_files), 4)
-        self.assertEqual(pub_total, 235)
-        self.assertEqual(all_total, 289)
+        self.assertEqual(len(pure_init_files), 150)
+        self.assertEqual(len(mathlib_files), 121)
+        self.assertEqual(pub_total, 11179)
+        self.assertEqual(all_total, 11814)
 
-        # Lock CI workflow to verify EVERY pure-Init Lean file!
+        # Lock CI workflow to verify EVERY canonical Lean file (both pure-Init and Mathlib)!
         ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        for p_rel in pure_init_files:
-            self.assertIn(p_rel, ci_txt, f"CI workflow missing pure-Init Lean file: {p_rel}")
+        for p_rel in pure_init_files + mathlib_files:
+            self.assertIn(p_rel, ci_txt, f"CI workflow missing canonical Lean file: {p_rel}")
 
         # Lock exact machine-counted (pub_total, all_total) across all canonical docs (closes B01 F-13!)
         for doc_name in ("README.md", "ARCHITECTURE.md", "WHITEPAPER.md", "AGENCY_BRIEF.md", "AGENTS.md"):
             doc_txt = (REPO_ROOT / doc_name).read_text(encoding="utf-8")
-            self.assertIn(
-                str(pub_total),
-                doc_txt,
+            self.assertTrue(
+                str(pub_total) in doc_txt or f"{pub_total:,}" in doc_txt,
                 f"{doc_name} out of sync with exact public Lean theorem count ({pub_total})!",
             )
-            self.assertIn(
-                str(all_total),
-                doc_txt,
+            self.assertTrue(
+                str(all_total) in doc_txt or f"{all_total:,}" in doc_txt,
                 f"{doc_name} out of sync with exact total Lean theorem count ({all_total})!",
             )
             self.assertIn(
                 "JubileeUnificationM1M5.lean",
                 doc_txt,
-                f"{doc_name} missing 10th Lean module JubileeUnificationM1M5.lean!",
+                f"{doc_name} missing Lean module JubileeUnificationM1M5.lean!",
+            )
+            self.assertIn(
+                "JubileeV2Capstone.lean",
+                doc_txt,
+                f"{doc_name} missing Lean module JubileeV2Capstone.lean!",
+            )
+            self.assertIn(
+                "JubileeCrossProofVerified.lean",
+                doc_txt,
+                f"{doc_name} missing Lean module JubileeCrossProofVerified.lean!",
+            )
+            self.assertIn(
+                "JubileeAnalyticFoundationsVerified.lean",
+                doc_txt,
+                f"{doc_name} missing Lean module JubileeAnalyticFoundationsVerified.lean!",
+            )
+            self.assertIn(
+                "JubileeV3Capstone.lean",
+                doc_txt,
+                f"{doc_name} missing v3.0 capstone Lean module JubileeV3Capstone.lean!",
+            )
+            self.assertIn(
+                "JubileeV4Capstone.lean",
+                doc_txt,
+                f"{doc_name} missing v4.0 capstone Lean module JubileeV4Capstone.lean!",
+            )
+            self.assertIn(
+                "JubileeV5Capstone.lean",
+                doc_txt,
+                f"{doc_name} missing v5.0 capstone Lean module JubileeV5Capstone.lean!",
+            )
+            self.assertIn(
+                "JubileeV6Capstone.lean",
+                doc_txt,
+                f"{doc_name} missing v6.0 capstone Lean module JubileeV6Capstone.lean!",
+            )
+            self.assertIn(
+                "JubileeV7Capstone.lean",
+                doc_txt,
+                f"{doc_name} missing v7.0 capstone Lean module JubileeV7Capstone.lean!",
+            )
+            self.assertIn(
+                "JubileeOmegaParetoTheorem.lean",
+                doc_txt,
+                f"{doc_name} missing v8.0 capstone Lean module JubileeOmegaParetoTheorem.lean!",
+            )
+            self.assertIn(
+                "JubileeV9FrontierDropInCapstone.lean",
+                doc_txt,
+                f"{doc_name} missing v9.0 capstone Lean module JubileeV9FrontierDropInCapstone.lean!",
+            )
+            self.assertIn(
+                "JubileeV10PlanetaryScaleCapstone.lean",
+                doc_txt,
+                f"{doc_name} missing v10.0 capstone Lean module JubileeV10PlanetaryScaleCapstone.lean!",
             )
 
 

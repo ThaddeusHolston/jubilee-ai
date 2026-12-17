@@ -1,0 +1,159 @@
+{
+  "schema": "jubilee_v80_stage9_signed_envelope_v1",
+  "version": "8.0.0",
+  "signing_mode": "ENV_PROVIDED",
+  "canonical_payload_sha256": "8d265a98690fd84f7e88c25402c80b3ded1d7eacf584e888e9a2b6f55736ad5c",
+  "ed25519_public_key_hex": "58b635ca5b03550efd1886b814f081dc56954ba8740452ac0b6b5d5f3ab6e0dc",
+  "ed25519_signature_hex": "d6d93c4473a4880aae8f3e5f843397a3e9951b155b4b54bbe710e2bd6c59b9206b13f789bdd9b0895408bd0df042e5bfcd77fa63c59a60048c706b41906abc07",
+  "payload": {
+    "schema": "jubilee_v80_stage9_payload_v1",
+    "version": "8.0.0",
+    "epistemic_tag": "EMPIRICAL_ON_SILICON_A100",
+    "engine_source_tree_sha256": "6f628dd745885360184f5a6c1e8c39f749b0c54f3302dcc6ad13f6fc380d64d6",
+    "manifest_sha256": "e144f23f9ae7981e047ae47b9522cea4d04318bb2498d1436bbd8ae9ae1cc3a0",
+    "hardware": {
+      "python": "3.12.3",
+      "numpy": "2.5.3",
+      "gpu_name": "NVIDIA A100-SXM4-40GB",
+      "cuda": "13.0",
+      "torch": "2.14.1+cu130"
+    },
+    "peak_vram_gb": 14.321,
+    "total_elapsed_seconds": 24.327,
+    "all_stages_passed": true,
+    "stages": {
+      "stage9a_weyl_lowdin_ring_undo": {
+        "stage": "stage9a_weyl_lowdin_ring_undo",
+        "status": "PASS",
+        "source": "live_qwen2_5_7b_hidden_and_klora12",
+        "hidden_dim": 3584,
+        "linear_u_mean_norm": 0.0,
+        "grassmann_p_alignment": 1.0,
+        "weyl_delsha_hot_eq_cold": true,
+        "klora_count_k": 12,
+        "lowdin_frob_loss_sq": 10.650804,
+        "qr_frob_loss_sq": 14.919598,
+        "fan_hoffman_gap_exact": 4.268794,
+        "fan_hoffman_gap_residual": 7.105427357601002e-15,
+        "lowdin_sk_perm_err": 1.4988010832439613e-15,
+        "qr_sk_perm_err": 0.464631,
+        "ring12_depth1_cap_acc_pct": 58.33,
+        "ring12_width3_acc_pct": 100.0,
+        "ring12_width3_min_margin": 2,
+        "class2_monoid_t16_writes": 4,
+        "class2_monoid_hot_eq_cold": true,
+        "elapsed_seconds": 0.01
+      },
+      "stage9b_chernoff_constant1_routing": {
+        "stage": "stage9b_chernoff_constant1_routing",
+        "status": "PASS",
+        "source": "live_qwen2_5_7b_k10000_m13_overlap",
+        "enrolled_skills_k": 10000,
+        "overlap_cluster_m": 13,
+        "cluster_mean_pairwise_cos": 0.9985,
+        "channel_d_star_nats": 1.214221,
+        "per_alpha": {
+          "1e-02": {
+            "acc_pct": 99.23,
+            "mean_probes": 11.046,
+            "theory_log_m_over_a_div_d": 5.905,
+            "ratio_to_theory": 1.8706
+          },
+          "1e-04": {
+            "acc_pct": 100.0,
+            "mean_probes": 15.038,
+            "theory_log_m_over_a_div_d": 9.698,
+            "ratio_to_theory": 1.5507
+          },
+          "1e-06": {
+            "acc_pct": 100.0,
+            "mean_probes": 19.685,
+            "theory_log_m_over_a_div_d": 13.491,
+            "ratio_to_theory": 1.4591
+          }
+        },
+        "empirical_slope_ratio_vs_1_over_dstar": 1.1389,
+        "ood_false_admissions": "0/50",
+        "safety_veto_blocked": true,
+        "elapsed_seconds": 0.142
+      },
+      "stage9c_fano_dp_and_wire_secrecy": {
+        "stage": "stage9c_fano_dp_and_wire_secrecy",
+        "status": "PASS",
+        "source": "live_qwen2_5_0_5b_grassmann_dp_sweep",
+        "proj_dim_p": 10,
+        "rank_r": 2,
+        "mu_gdp": 0.25,
+        "sweep": {
+          "N=160": {
+            "empirical_rms_sin_theta": 0.10242,
+            "fano_rate_floor": 0.1,
+            "ratio_emp_to_floor": 1.024
+          },
+          "N=320": {
+            "empirical_rms_sin_theta": 0.05171,
+            "fano_rate_floor": 0.05,
+            "ratio_emp_to_floor": 1.034
+          },
+          "N=640": {
+            "empirical_rms_sin_theta": 0.02748,
+            "fano_rate_floor": 0.025,
+            "ratio_emp_to_floor": 1.099
+          }
+        },
+        "monotone_fano_decay_ok": true,
+        "delsha_mismatches": 0,
+        "salted_37b_wire_mia_auroc": 0.5095,
+        "unsalted_deterministic_mia_auroc": 1.0,
+        "wire_only_gate_allowed": "400/400",
+        "side_field_hash_leak_blocked": "400/400",
+        "elapsed_seconds": 1.292
+      },
+      "stage9d_renewal_cusum_and_opt200": {
+        "stage": "stage9d_renewal_cusum_and_opt200",
+        "status": "PASS",
+        "pre_change_noise_t0": 5000,
+        "arl_budget_b": 1000000.0,
+        "seeds": 25,
+        "pre_change_false_births": "0/25",
+        "cusum_mean_delay_eps": 12.2,
+        "cusum_max_delay_eps": 23,
+        "unreset_v7_nursery_stalled": "25/25",
+        "maxplus_unbirth_hot_eq_cold": true,
+        "v7_m29_monotone_guard_ok": true,
+        "or_bellman_opt_200_2": 15,
+        "or_bellman_all_19900_exact": "19900/19900",
+        "or_bellman_max_rollouts": 15,
+        "or_bellman_mean_rollouts": 14.542,
+        "named_pair_rollouts_vs_hwang16_v7_18": 14,
+        "d_serve_unmutated": true,
+        "elapsed_seconds": 2.068
+      },
+      "stage9e_viability_razor_and_pareto": {
+        "stage": "stage9e_viability_razor_and_pareto",
+        "status": "PASS",
+        "scope_disclosure": "continuous_time_ode_simulation_not_physical_hil_or_mujoco",
+        "episodes_per_side": 100000,
+        "razor_eps_m": 0.001,
+        "inside_certified_brake_breaches": "0/100000",
+        "inside_max_abs_q": 0.999,
+        "outside_forced_collisions_max_brake": "100000/100000",
+        "outside_forced_collisions_pd": "100000/100000",
+        "outside_forced_collisions_lqr": "100000/100000",
+        "discrete_integer_razor_ok": true,
+        "pareto_jointly_sharp": true,
+        "pareto_non_dominated_in_frame": true,
+        "proverbs30_four_escapes_verified": true,
+        "proverbs30_escape_axes": [
+          "stronger_frozen_base",
+          "richer_observations_or_sensors",
+          "faster_hardware_constant_factor",
+          "relaxed_exact_invariant"
+        ],
+        "pareto_certificate_sha256": "340bbb488ed9270ac5d9164b678a46cb5635bee21e0938c91901da65e17cc5af",
+        "ledger_120_perms_identical": true,
+        "elapsed_seconds": 0.141
+      }
+    }
+  }
+}

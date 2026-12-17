@@ -1,0 +1,55 @@
+{
+  "bundle_sha256": "3afce3f90b2a07aad985cc90cfc528553b75f95de1a0ce6f72ad95d34f495c12",
+  "cli_args": [
+    "--stages",
+    "hybrid_memory,router_v4_abelian,composition_multitoken,lemma_cpp_dixon_32kib,mw_e4_layout_b_cuda",
+    "--seeds",
+    "42,101,2026",
+    "--backbones",
+    "Qwen/Qwen2.5-7B-Instruct,NousResearch/Meta-Llama-3.1-8B-Instruct"
+  ],
+  "elapsed_sec": 74.11,
+  "engine_tree_sha256": "c9ff4f6796fded699158d06bc9a97b8e0f14d9e2b0d0b471ac098ecd3a059b41",
+  "exit_code": 0,
+  "hw_info": {
+    "cuda": "13.0",
+    "gpu_count": 1,
+    "gpus": [
+      {
+        "cc": [
+          8,
+          0
+        ],
+        "idx": 0,
+        "name": "NVIDIA A100-SXM4-40GB",
+        "vram_gb": 42.43
+      }
+    ],
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.1",
+    "triton": "3.8.0"
+  },
+  "published_dir": "benchmarks/wave4_v2_outputs",
+  "run_descriptor": {
+    "artifact_sha256": {
+      "wave4_v2_manifest.json": "ace71e3632dc882cad042e982ba6bccb0be099f0baf7e0c7bb077d2afbb9596c",
+      "wave4_v2_receipt.json": "4e4a23975d1cf674f34347e9953a9267d886178347f9e049f03b869f18a9edcb"
+    },
+    "bundle_sha256": "3afce3f90b2a07aad985cc90cfc528553b75f95de1a0ce6f72ad95d34f495c12",
+    "cli_args": [
+      "--stages",
+      "hybrid_memory,router_v4_abelian,composition_multitoken,lemma_cpp_dixon_32kib,mw_e4_layout_b_cuda",
+      "--seeds",
+      "42,101,2026",
+      "--backbones",
+      "Qwen/Qwen2.5-7B-Instruct,NousResearch/Meta-Llama-3.1-8B-Instruct"
+    ],
+    "engine_tree_sha256": "c9ff4f6796fded699158d06bc9a97b8e0f14d9e2b0d0b471ac098ecd3a059b41",
+    "exit_code": 0,
+    "timed_out": false
+  },
+  "run_descriptor_sha256": "b2961848ea7fa10eaa5ca337614b673e81f8f7380fa4ff7906421e698983c791",
+  "timed_out": false,
+  "utc_finished": "2026-12-12T22:32:57.333039+00:00",
+  "verified_for_publication": true
+}

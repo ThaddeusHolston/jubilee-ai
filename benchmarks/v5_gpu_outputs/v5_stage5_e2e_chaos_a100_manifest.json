@@ -1,0 +1,20 @@
+{
+  "engine_source_tree_sha256": "bfe3296cc831d4ee01cd0a8c4c79d81dd2ca009638679ea814834f82dade1858",
+  "large_model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "mode": "gpu",
+  "schema": "jubilee_v5_stage5_e2e_chaos_manifest_v1",
+  "seeds": [
+    42,
+    101,
+    2026,
+    7777,
+    31415
+  ],
+  "small_model_id": "Qwen/Qwen2.5-0.5B",
+  "stages": [
+    "stage5a_composed_e2e_token_latency",
+    "stage5b_unscripted_enterprise_chaos",
+    "stage5c_nonlinear_rff_ssrs_vs_mutable_mlp"
+  ],
+  "version": "5.0.0"
+}

@@ -3,16 +3,6 @@ name: Jubilee AI CI & Release Hygiene
 on:
   push:
     branches: ["main"]
-    paths:
-      - "boss6_open_source_engine/**"
-      - "src/**"
-      - "tests/**"
-      - "lean/**"
-      - "LemmaCPlusVerified.lean"
-      - "lean-toolchain"
-      - "pyproject.toml"
-      - "MANIFEST.in"
-      - ".github/workflows/ci.yml"
   pull_request:
     branches: ["main"]
   workflow_dispatch:
@@ -74,13 +64,14 @@ jobs:
           CI_TMP="$(mktemp -d)"
           trap 'rm -rf "$CI_TMP"' EXIT
           python -B -m jubilee_ai.cli audit
-          python -B -m jubilee_ai.cli verify --out "$CI_TMP/verify.json" --manifest-out "$CI_TMP/manifest.json"
-          # Omitting external --manifest MUST fail closed (exit 1)!
-          if python -B -m jubilee_ai.cli audit --receipt "$CI_TMP/verify.json"; then
-            echo "ERROR: audit unexpectedly accepted receipt without external --manifest!" >&2
-            exit 1
-          fi
-          python -B -m jubilee_ai.cli audit --receipt "$CI_TMP/verify.json" --manifest "$CI_TMP/manifest.json"
+          python -B -m jubilee_ai.cli verify --seed 42 --out "$CI_TMP/verify.json" --manifest-out "$CI_TMP/manifest.json"
+          # Omitting external --manifest MUST fail closed with NEG_01 even when valid key is supplied!
+          NEG_OUT="$(JUBILEE_CI_VERIFY_SEED='jubilee_ai_verify_42' python -B -m jubilee_ai.cli audit --receipt "$CI_TMP/verify.json" --root-seed-env JUBILEE_CI_VERIFY_SEED --require-signature || true)"
+          python -B -c "import json, sys; d = json.loads(sys.argv[1]); ok = (d.get('verdict') == 'REJECT_ABSTAIN' and 'NEG_01_MANIFEST_SHA_MISMATCH' in d.get('reason_codes', [])); sys.exit(0 if ok else 1)" "$NEG_OUT"
+          # Positive source audit via --root-seed-env (never argv secret!) AND offline asymmetric --public-key-hex
+          JUBILEE_CI_VERIFY_SEED="jubilee_ai_verify_42" python -B -m jubilee_ai.cli audit --receipt "$CI_TMP/verify.json" --manifest "$CI_TMP/manifest.json" --root-seed-env JUBILEE_CI_VERIFY_SEED --require-signature
+          PUB_HEX="$(python -B -c "import json, sys; print(json.load(open(sys.argv[1]))['ed25519_public_key_hex'])" "$CI_TMP/verify.json")"
+          python -B -m jubilee_ai.cli audit --receipt "$CI_TMP/verify.json" --manifest "$CI_TMP/manifest.json" --public-key-hex "$PUB_HEX" --require-signature
           python -B -m jubilee_ai.cli demo
 
       - name: Clean & build fresh sdist and wheel (PEP 517)
@@ -103,19 +94,19 @@ jobs:
           python -m venv "$SMOKE_TMP/wheel-venv"
           "$SMOKE_TMP/wheel-venv/bin/python" -m pip install --upgrade pip
           "$SMOKE_TMP/wheel-venv/bin/python" -m pip install dist/jubilee_ai-*.whl "tomli>=2.0.1; python_version < '3.11'"
-          # Confirm wheel resolves from site-packages (NOT shadowed by src/) and excludes cathedral_cl
-          "$SMOKE_TMP/wheel-venv/bin/python" -c "import importlib.util, jubilee_ai; assert jubilee_ai.__version__ == '1.0.0'; assert 'site-packages' in str(jubilee_ai.__file__), jubilee_ai.__file__; assert importlib.util.find_spec('cathedral_cl') is None, 'cathedral_cl shim must not pollute PyPI wheel'"
-          "$SMOKE_TMP/wheel-venv/bin/jubilee" verify --out "$SMOKE_TMP/wheel_verify.json" --manifest-out "$SMOKE_TMP/wheel_manifest.json"
-          "$SMOKE_TMP/wheel-venv/bin/jubilee-ai" audit --receipt "$SMOKE_TMP/wheel_verify.json" --manifest "$SMOKE_TMP/wheel_manifest.json"
+          # Confirm wheel resolves from site-packages (NOT shadowed by src/) and excludes cathedral_cl (safe under -O!)
+          "$SMOKE_TMP/wheel-venv/bin/python" -O -c "import importlib.util, jubilee_ai; (None if jubilee_ai.__version__ == '9.0.0' else (_ for _ in ()).throw(SystemExit(f'bad version: {jubilee_ai.__version__}'))); (None if 'site-packages' in str(jubilee_ai.__file__) else (_ for _ in ()).throw(SystemExit(f'not site-packages: {jubilee_ai.__file__}'))); (None if importlib.util.find_spec('cathedral_cl') is None else (_ for _ in ()).throw(SystemExit('cathedral_cl shim must not pollute PyPI wheel')))"
+          "$SMOKE_TMP/wheel-venv/bin/jubilee" verify --seed 42 --out "$SMOKE_TMP/wheel_verify.json" --manifest-out "$SMOKE_TMP/wheel_manifest.json"
+          JUBILEE_CI_VERIFY_SEED="jubilee_ai_verify_42" "$SMOKE_TMP/wheel-venv/bin/jubilee-ai" audit --receipt "$SMOKE_TMP/wheel_verify.json" --manifest "$SMOKE_TMP/wheel_manifest.json" --root-seed-env JUBILEE_CI_VERIFY_SEED --require-signature
           "$SMOKE_TMP/wheel-venv/bin/jubilee" audit
           "$SMOKE_TMP/wheel-venv/bin/jubilee" demo
           # Run full test suite against the INSTALLED WHEEL (without src/ shadowing!)
-          JUBILEE_TEST_INSTALLED=1 "$SMOKE_TMP/wheel-venv/bin/python" -B -m unittest discover -s tests -v
-          # Verify freshly built sdist contains all Lean proofs and passes release & hardening checks
+          JUBILEE_TEST_INSTALLED=1 "$SMOKE_TMP/wheel-venv/bin/python" -O -B -m unittest discover -s tests -v
+          # Verify freshly built sdist contains all 271 canonical Lean proofs, Lake files, docs, assets, and passes full test discovery!
           mkdir -p "$SMOKE_TMP/sdist"
           tar -xzf dist/jubilee_ai-*.tar.gz -C "$SMOKE_TMP/sdist"
           SDIST_DIR="$(find "$SMOKE_TMP/sdist" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-          (cd "$SDIST_DIR" && "$SMOKE_TMP/wheel-venv/bin/python" -B -m unittest tests.test_adversarial_redteam_hardening tests.test_maxwell_mw_e4 tests.test_sr47_certification_and_release -v)
+          (cd "$SDIST_DIR" && "$SMOKE_TMP/wheel-venv/bin/python" -O -B -m unittest discover -s tests -v)
 
   lean4-formal-verification:
     name: Lean 4.36.0 Standalone Kernel Verification (Zero sorry / Zero Custom Axioms)
@@ -156,7 +147,312 @@ jobs:
             lean/JubileeV1Capstone.lean \
             lean/OursGDeepGenerativeVerified.lean \
             lean/JubileeAlgebraicArmor.lean \
-            lean/JubileeUnificationM1M5.lean; do
+            lean/JubileeUnificationM1M5.lean \
+            lean/ContinualTTTVerified.lean \
+            lean/NeuroGenesisGrowthVerified.lean \
+            lean/OptimalOwnRouteBayesVerified.lean \
+            lean/MaxwellFundamentalCLTheorem.lean \
+            lean/JubileeV2Capstone.lean \
+            lean/JubileeCrossProofVerified.lean \
+            lean/Binary32WireMinimax.lean \
+            lean/VisionCILHotCold.lean \
+            lean/TaskFreeStreamExactness.lean \
+            lean/PillarFour.lean \
+            lean/AdversarialStreamDefense.lean \
+            lean/ExternalAnchorF3.lean \
+            lean/JubileeV3Capstone.lean \
+            lean/ETHCausalDiamondSynthesis.lean \
+            lean/ComposableSuffixMinimax.lean \
+            lean/HeldCommandMinimax.lean \
+            lean/RevocableAvalanche.lean \
+            lean/RevocablePassivity.lean \
+            lean/ForwardVerifierSimulation.lean \
+            lean/FiniteHealingVerified.lean \
+            lean/SelectedViewTransport.lean \
+            lean/ExactBnBNativeGate.lean \
+            lean/DotBoundaryCache.lean \
+            lean/CheckedTileGraph.lean \
+            lean/QuadraticShearSilicon.lean \
+            lean/JubileeSupportWireVerified.lean \
+            lean/BitExactCausalFork.lean \
+            lean/CertifiedParityStopping.lean \
+            lean/JubileeLatchRevocationVerified.lean \
+            lean/AffineUnionPacketSeparation.lean \
+            lean/JubileeDotFirstBit.lean \
+            lean/CounterfactualRecall.lean \
+            lean/ActiveViewTerrainVerified.lean \
+            lean/JubileeHybridReturn.lean \
+            lean/JubileeV4Capstone.lean \
+            lean/V5M03VersionedTwoTierDirectory.lean \
+            lean/V5M06CascadeFixedFormatReplay.lean \
+            lean/V5M11EmpiricalBoltDiamondSearch.lean \
+            lean/V5M13BitemporalSupersessionHeap.lean \
+            lean/V5M14MonotonicPublicationFence.lean \
+            lean/V5M16CappedConditionalSPRT.lean \
+            lean/V5M17ComposedOODCertificate.lean \
+            lean/V5M20MinimalOneByteSleepGuard.lean \
+            lean/V5M23AnchoredMerkleArchive.lean \
+            lean/V5M24PackedSleepKernelConformance.lean \
+            lean/V5M26PairedReLUPlasticityStiefel.lean \
+            lean/V5M27ComposedM49M14Barrier.lean \
+            lean/V5M28MovingTargetBellmanBounds.lean \
+            lean/V5M29SafeIdentificationRegretExcision.lean \
+            lean/V5M30RealtimeQ20ActuatorLatch.lean \
+            lean/V5M31NoisyBlackwellInquiryMinimax.lean \
+            lean/V5M32AdjointProbeSynthesis.lean \
+            lean/V5M33AnchoredExecWitnessV4.lean \
+            lean/V5M34TritonTileSpotCheckRefinement.lean \
+            lean/V5M35Neg09V2ShardedMcNemar.lean \
+            lean/V5M36FrontierScaleHarnesses.lean \
+            lean/V5M41SideInformationSafeRegret.lean \
+            lean/V5M42CrossBinadeRNEBracket.lean \
+            lean/JubileeV5Capstone.lean \
+            lean/JubileeExecWitnessVerifier.lean \
+            lean/V6ConsentedEpochEvolution.lean \
+            lean/ConflictArbitrationVerified.lean \
+            lean/V6M03StatelessQuorumOdometer.lean \
+            lean/V6M04PublicGraduationNoninterference.lean \
+            lean/V6M09NoisyByzantineQuorum.lean \
+            lean/V6M10BitemporalAsOfLattice.lean \
+            lean/V6M11SkipNotMultiplySGMV.lean \
+            lean/V6M14IntegerGateEnvelope.lean \
+            lean/V6M15DescendantReplayStratified.lean \
+            lean/V6M16SparseDiamondWaveKernel.lean \
+            lean/V6M18TransactionalCascadeWitness.lean \
+            lean/V6M20DirectedIntervalHinge.lean \
+            lean/V6M21FusionImpossibilityVeto.lean \
+            lean/V6M23FoldQuotientScanner.lean \
+            lean/V6M24SurvivorSnapshotConfluence.lean \
+            lean/V6M34AnchoredDictionarySleepTx.lean \
+            lean/JubileeV6Capstone.lean \
+            lean/V7M01ColumnDebitAndLocalObjective.lean \
+            lean/V7M02CanonicalColumnBytes.lean \
+            lean/V7M05GradientFiberRepairFloor.lean \
+            lean/V7M13EllipsoidConeInverseIndex.lean \
+            lean/V7M14CanonicalMitmPlanner.lean \
+            lean/V7M15UntypedCollisionLowerBound.lean \
+            lean/V7M16EphemeralDagBatchChase.lean \
+            lean/V7M17FunctionalOverlayChurn.lean \
+            lean/V7M18TraceTaintRippleSnapback.lean \
+            lean/V7M19ScopeAntichainCoverage.lean \
+            lean/V7M20BisectingMenuMinimax.lean \
+            lean/V7M23NullCertificateSafetyShield.lean \
+            lean/V7M24BitmaskAdmissionRecut.lean \
+            lean/V7M26BoundedNurseryKraftQuota.lean \
+            lean/V7M29MonotoneUnbirthGuard.lean \
+            lean/V7M30InterleavedLedgerPrefixScan.lean \
+            lean/V7M31WitnessBoundDerivationDAG.lean \
+            lean/V7M32CounterfactualORContract.lean \
+            lean/V7M33HwangGeneralizedSplitting.lean \
+            lean/V7M34OrBellmanAndInteractionFloor.lean \
+            lean/V7M35SurgicalConeAncestryReplay.lean \
+            lean/V7M36ConfounderBoundaryColdAudit.lean \
+            lean/JubileeV7Capstone.lean \
+            lean/V8M01RevCLUniversalEndpoints.lean \
+            lean/V8M02StickyTombstoneQuotient.lean \
+            lean/V8M03AggregateCellDebitIff.lean \
+            lean/V8M04OrderedTreeRecordBudget.lean \
+            lean/V8M05MonoidWordClassSeparation.lean \
+            lean/V8M06RawSuffixProbeAndLift.lean \
+            lean/V8M25RamdasRufFiniteAdmissible.lean \
+            lean/V8M29ExactOrBellmanOpt200.lean \
+            lean/V8M30FiveBandPairAndMaxPlusScan.lean \
+            lean/V8M31DiscreteDelayedViability.lean \
+            lean/V8M33Wire294AndDistortionCert.lean \
+            lean/V8M35SevenAxisTraceBinding.lean \
+            lean/JubileeOmegaParetoTheorem.lean \
+            lean/V9M01LayerCutRadixPDFence.lean \
+            lean/V9M02ChunkedPrefillLeaseRCU.lean \
+            lean/V9M03StaticGraphSentinelSGMV.lean \
+            lean/V9M04PinnedAttentionDeterminismWall.lean \
+            lean/V9M06CausalFP8KVScaleInvariance.lean \
+            lean/V9M13FrontierFormatWireMinimax.lean \
+            lean/V9M15QuantizeBeforeReduceTPSGMV.lean \
+            lean/V9M18SpecTreeTransactionalAndEPPP.lean \
+            lean/V9M25CrossTrunkDAuditMigration.lean \
+            lean/V9M27WitnessDistillationGRPOFence.lean \
+            lean/V9M29RankCalibratedOODDriftGate.lean \
+            lean/V9M31PerRowSymL1QuotaSGMV.lean \
+            lean/V9M33TwoTierScopedPrefixKVCache.lean \
+            lean/V9M35IndividualRenyiAndWatermarkCStar.lean \
+            lean/V9M37CapabilityLatticeTopKIdent.lean \
+            lean/V9M38UpstreamCanaryDriftCUSUM.lean \
+            lean/V9M39StreamingSSELookaheadMinimax.lean \
+            lean/V9M40StreamLeaseAndControlPlaneDigest.lean \
+            lean/V9M41StatelessAutoIngestQuotient.lean \
+            lean/JubileeV9FrontierDropInCapstone.lean \
+            lean/V10CrownCores.lean \
+            lean/V10D01ExactSharingStorageBound.lean \
+            lean/V10D02CanonicalRoutingExactnessTax.lean \
+            lean/V10D03OptimalJoinLeaveFactorisation.lean \
+            lean/V10D04QuantitativeCompilationTheorem.lean \
+            lean/V10D05SecondOrderRiskDiscreteGaussian.lean \
+            lean/V10D06RobustPrivateRevocablePooling.lean \
+            lean/V10D08UniversalTwoWorldFactorisation.lean \
+            lean/V10D09PostDeletionAccrualFrontier.lean \
+            lean/V10D10InputPrivateGenerationalFirewall.lean \
+            lean/JubileeV10PlanetaryScaleCapstone.lean \
+            research/seven_pillars/SevenPillars.lean; do
             echo "=== Checking $f ==="
             lean -DwarningAsError=true "$f"
+          done
+
+  lean4-mathlib-verification:
+    name: Lean 4.36.0 Full Lake/Mathlib Verification (All 271 Canonical + Research Modules)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve package root
+        id: pkg
+        shell: bash
+        run: |
+          if [ -f lakefile.toml ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f boss6_open_source_engine/lakefile.toml ]; then
+            echo "dir=boss6_open_source_engine" >> "$GITHUB_OUTPUT"
+          else
+            exit 1
+          fi
+
+      - name: Install Lean 4.36.0 via elan
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        shell: bash
+        run: |
+          TOOLCHAIN="$(tr -d '\r\n' < lean-toolchain)"
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$TOOLCHAIN"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch Mathlib cache and kernel-check all 121 canonical Mathlib modules + research (`VF-0090`)
+        working-directory: ${{ steps.pkg.outputs.dir }}
+        shell: bash
+        run: |
+          lake exe cache get
+          for f in \
+            LemmaCPlusVerified.lean \
+            lean/Track2OwnRouteV3Verified.lean \
+            lean/Track3NonOrthogonalComposition.lean \
+            lean/LifelongJubileeTrack4.lean \
+            lean/NeuroGenesisReal.lean \
+            lean/CompositionAndLemmaCPPVerified.lean \
+            lean/JubileeAnalyticFoundationsVerified.lean \
+            lean/ParetoPartitionMinimax.lean \
+            lean/WaldActiveRoutingMinimax.lean \
+            lean/CausalReplayMinimax.lean \
+            lean/StackedRankGrowthMinimax.lean \
+            lean/ReasoningRetentionBounds.lean \
+            lean/ShearLineTheorem.lean \
+            lean/OrthogonalRobeUnaliasing.lean \
+            lean/NovikovBootstrapCTC.lean \
+            lean/ManyTimelinesExactSolver.lean \
+            lean/DeletedExtensionRepresentative.lean \
+            lean/ProtectedAttention.lean \
+            lean/V5M01SufficientStatisticReadShare.lean \
+            lean/V5M02ConsentCoverageSupportFilter.lean \
+            lean/V5M04LSiteOrthogonalCascade.lean \
+            lean/V5M05ReflectionBudgetWidthTrigger.lean \
+            lean/V5M07KC2ReceiptForensics.lean \
+            lean/V5M08SoftmaxReadoutTrustRegion.lean \
+            lean/V5M09SupportAtomPostingJoin.lean \
+            lean/V5M10ThirdOrderCurvatureController.lean \
+            lean/V5M12MultitokenPrefixComposition.lean \
+            lean/V5M15ParaphraseOrthonormalQuotient.lean \
+            lean/V5M18SilentDriftFrontierMonitor.lean \
+            lean/V5M19GeneralMetricHSTQuotient.lean \
+            lean/V5M21EliasFanoZone1CountSketchZone2.lean \
+            lean/V5M22BudgetRequantizationSplit.lean \
+            lean/V5M25GroupSortCayleyParseval.lean \
+            lean/V5M37GeneralRankCeilingPromotionDAG.lean \
+            lean/V5M38PairOracleQueryCeiling.lean \
+            lean/V5M39GeneralLeCamPinskerDriftFloor.lean \
+            lean/V5M40FareyHammingSleepBounds.lean \
+            lean/V6M01ConjugateIntertwiner.lean \
+            lean/V6M02ConjRobeRounding.lean \
+            lean/V6M05DeepGateCertificate.lean \
+            lean/V6M06SparseDeepReplayGate.lean \
+            lean/V6M07MulticlassOverrideCost.lean \
+            lean/V6M08MultiStepOverrideSchedule.lean \
+            lean/V6M12SoftQuorumConformal.lean \
+            lean/V6M13CoFireBandColoring.lean \
+            lean/V6M17LayerDAGLipschitz.lean \
+            lean/V6M19CompactFrameConformal.lean \
+            lean/V6M22RouterStabilityEpochDrift.lean \
+            lean/V6M25AnalyticGaussianGDP.lean \
+            lean/V6M26ClippedJarRidgeSensitivity.lean \
+            lean/V6M27DiscreteGaussianProjectedSSRS.lean \
+            lean/V6M28IndividualRenyiFilter.lean \
+            lean/V6M29HidingExecWitnessCommit.lean \
+            lean/V6M30JointPrivacyUtilityFrontier.lean \
+            lean/V6M31SecondOrderDelayJitter.lean \
+            lean/V6M32IntervalPredictorTimedBrake.lean \
+            lean/V6M33VilleEDetectorThiefAlarm.lean \
+            lean/V6M35SharingFrontierELondGate.lean \
+            lean/V6M36CoupledHybridContactAtlas.lean \
+            lean/V7M03ConvexRingDepthCeiling.lean \
+            lean/V7M04OrderedPanelDyadicFold.lean \
+            lean/V7M06MarginTransferAndShattering.lean \
+            lean/V7M07InwardProjectorLedger.lean \
+            lean/V7M08ChordalFrechetSpectralCut.lean \
+            lean/V7M09SubspaceDavisKahanWeyl.lean \
+            lean/V7M10PrivateGrassmannPhaseLaw.lean \
+            lean/V7M11LoewdinPermEquivariantGuard.lean \
+            lean/V7M12StackedKLoRAEnvelope.lean \
+            lean/V7M21ExpectedDepthKraftHuffman.lean \
+            lean/V7M22NoisyMWayParityWald.lean \
+            lean/V7M25MDLVilleBridgeAnytime.lean \
+            lean/V7M27WaldDelaySandwich.lean \
+            lean/V7M28LateChangeHorizonObstruction.lean \
+            lean/V8M07WeylQuadraticProjector.lean \
+            lean/V8M08AffineLedgerRankFloor.lean \
+            lean/V8M09FanHoffmanLowdinUnique.lean \
+            lean/V8M10QrEqualityAndRegret.lean \
+            lean/V8M11EqualNormRingWidthFloor.lean \
+            lean/V8M12CyclicCapacityOrderedSpline.lean \
+            lean/V8M13ConstantOneWaldConverse.lean \
+            lean/V8M14ControlledMaxminSaturation.lean \
+            lean/V8M15ChernoffTwoPhaseLimit.lean \
+            lean/V8M16OccurrenceChromaticExact.lean \
+            lean/V8M17AsymmetricConfirmRouter.lean \
+            lean/V8M18AdaptivePortSwapMITM.lean \
+            lean/V8M19FanoGrassmannSignPacking.lean \
+            lean/V8M20TiltedStarPrivateMinimax.lean \
+            lean/V8M21GaussianBlackwellExact.lean \
+            lean/V8M22LatticeVsGaussianSeparation.lean \
+            lean/V8M23ShannonZeroBitSaltFloor.lean \
+            lean/V8M24PublicWireReleaseGate.lean \
+            lean/V8M26MeasureEnvelopeAndRigidity.lean \
+            lean/V8M27RenewalArlAndHorizonPrice.lean \
+            lean/V8M28LordenPollakConstantOne.lean \
+            lean/V8M32ContinuousTwoWallKernel.lean \
+            lean/V8M34KraftShannonSleepRigidity.lean \
+            lean/V8M36OmegaParetoAndFourEscapes.lean \
+            lean/V9M05LongContextWindowMaxTiledSGMV.lean \
+            lean/V9M07MoEStackRouteMarginEnvelope.lean \
+            lean/V9M08DroplessMoETenantIsolation.lean \
+            lean/V9M09MLAAbsorptionCacheLocus.lean \
+            lean/V9M10HybridSSMConv1DReplayBound.lean \
+            lean/V9M11RoPECentralizerPhaseRobes.lean \
+            lean/V9M12MultimodalEllipsoidQKNorm.lean \
+            lean/V9M14MicroscalingMXFP4Isolation.lean \
+            lean/V9M16TPLocalConjugateRobes.lean \
+            lean/V9M17SpecDecodeCurvatureSync.lean \
+            lean/V9M19DualWoodburyCompileHierarchy.lean \
+            lean/V9M20FewShotSinkOrthogonalCap.lean \
+            lean/V9M21LongCoTSpanSparseDepthWall.lean \
+            lean/V9M22ExogenousCoTLoopGovernor.lean \
+            lean/V9M23GrammarProjectedLockSafety.lean \
+            lean/V9M24AgenticToolFenceAndBPE.lean \
+            lean/V9M26ByteCanonicalTokenizerCStar.lean \
+            lean/V9M28RLVRHomotopyTrustRegion.lean \
+            lean/V9M30ScaleFreeLexicographicSafety.lean \
+            lean/V9M32PartitionedLRUTimingChannel.lean \
+            lean/V9M34GeoReplicatedTombstoneLease.lean \
+            lean/V9M36CertifiedK1MBucketRouting.lean \
+            lean/V9M42EvalToProdAuditGate.lean \
+            lean/V10D07GaussianDPCalculus.lean \
+            research/seven_pillars/Analysis.lean; do
+            echo "=== Mathlib Checking $f ==="
+            lake env lean -DwarningAsError=true "$f"
           done

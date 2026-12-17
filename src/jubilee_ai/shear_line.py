@@ -1,0 +1,630 @@
+"""Jubilee AI v4.0 — Unified Shear-Line Core Gem, Pre-Layer Orthogonal Robes,
+Novikov CTC Bootstrap & ETH Alexandrov Causal Diamond CR-MTS Engine.
+
+Pure NumPy + standard library (zero external ML dependencies, zero `assert` statements).
+Directly mirrors the formally verified Lean 4.36.0 theorems in:
+  - `lean/ShearLineTheorem.lean`
+  - `lean/OrthogonalRobeUnaliasing.lean`
+  - `lean/NovikovBootstrapCTC.lean`
+  - `lean/ManyTimelinesExactSolver.lean`
+  - `lean/ETHCausalDiamondSynthesis.lean`
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+import hashlib
+import math
+import struct
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+
+from ._guards import (
+    _scan_python_seq_for_forbidden,
+    require_finite_array,
+    require_finite_float,
+    require_strict_int,
+    require_utf8_str,
+)
+
+
+def _require_strict_int64_array(arr: object, name: str) -> np.ndarray:
+    """Validate strict integer array fitting in signed int64 (rejects bool, float, NaN, uint64 > INT64_MAX)."""
+    if not isinstance(arr, np.ndarray):
+        _scan_python_seq_for_forbidden(arr, name, allow_bool=False, seen=set())
+    raw = np.asarray(arr)
+    if raw.dtype == np.bool_ or raw.dtype.kind not in ("i", "u"):
+        raise ValueError(f"{name} requires strict integer array (bool/float forbidden), got dtype={raw.dtype}.")
+    return np.ascontiguousarray(require_finite_array(raw, name, dtype=np.int64))
+
+
+def _require(ok: bool, msg: str) -> None:
+    if not ok:
+        raise ValueError(msg)
+
+
+def _canonical_f64_sha256(arr: np.ndarray) -> str:
+    a = np.ascontiguousarray(arr, dtype=np.float64).copy()
+    a[a == 0.0] = 0.0
+    h = hashlib.sha256()
+    h.update(str(a.shape).encode("utf-8"))
+    h.update(b"\x00")
+    h.update(a.tobytes())
+    return h.hexdigest()
+
+
+# ============================================================================
+# 1. Shear-Line Skew-Adjoint Equilibrium & Cayley Key-Turn (`ShearLineTheorem`)
+# ============================================================================
+
+
+@dataclass(frozen=True)
+class ShearLineSolution:
+    """Self-verified primal-dual equilibrium `(z*, p*)` of `M_S = D_S + J_S`."""
+
+    z: np.ndarray
+    p: np.ndarray
+    residual_norm: float
+    error_upper_bound: float
+    paradox_gap: float
+    steps: int
+    converged: bool
+    digest: str
+
+
+def build_shear_operator(
+    A: np.ndarray,
+    d_z: float = 1.0,
+    gamma: float = 1.0,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """Build `M = D + J` with `D = diag(d_z I, gamma I) >= mu I` and `J^T = -J`."""
+    A_arr = require_finite_array(A, "A", dtype=np.float64)
+    _require(A_arr.ndim == 2, "A must be 2D (m, d)")
+    require_finite_float(d_z, "d_z")
+    require_finite_float(gamma, "gamma")
+    _require(d_z > 0.0 and gamma > 0.0, "d_z and gamma must be strictly positive")
+    m, d = A_arr.shape
+    D = np.zeros((d + m, d + m), dtype=np.float64)
+    D[:d, :d] = d_z * np.eye(d, dtype=np.float64)
+    D[d:, d:] = gamma * np.eye(m, dtype=np.float64)
+    J = np.zeros((d + m, d + m), dtype=np.float64)
+    J[:d, d:] = A_arr.T
+    J[d:, :d] = -A_arr
+    M = D + J
+    mu = float(min(d_z, gamma))
+    return M, D, J, mu
+
+
+def solve_shear_line_proximal(
+    A: np.ndarray,
+    f_fwd: np.ndarray,
+    b_bolt: np.ndarray,
+    *,
+    d_z: float = 1.0,
+    gamma: float = 1.0,
+    tau: float = 1.0,
+    max_steps: int = 200,
+    tol: float = 1e-12,
+) -> ShearLineSolution:
+    """Solve `M_S v* = r` via the unconditionally contracting proximal resolvent `(I + tau M_S)^-1`.
+
+    Certifies BOTH:
+      - `mu * ||v - v*||_2 <= ||M_S v - r||_2` (`shear_residual_upper_error_certificate`)
+      - `tau * mu * ||v_{t+1} - v*||_2 <= ||v_t - v_{t+1}||_2` (`paradox_gap_bounds_true_error`)
+    """
+    A_arr = require_finite_array(A, "A", dtype=np.float64)
+    M, _D, _J, mu = build_shear_operator(A_arr, d_z=d_z, gamma=gamma)
+    m, d = A_arr.shape
+    f_arr = require_finite_array(f_fwd, "f_fwd", dtype=np.float64).reshape(-1)
+    b_arr = require_finite_array(b_bolt, "b_bolt", dtype=np.float64).reshape(-1)
+    _require(f_arr.size == d and b_arr.size == m, "f_fwd / b_bolt shape mismatch with A")
+    require_finite_float(tau, "tau")
+    require_finite_float(tol, "tol")
+    require_strict_int(max_steps, "max_steps")
+    _require(tau > 0.0 and tol >= 0.0 and max_steps >= 1, "invalid solver parameters")
+
+    rhs = np.concatenate([d_z * f_arr, -b_arr])
+    lhs_op = np.eye(d + m, dtype=np.float64) + tau * M
+    v = np.zeros(d + m, dtype=np.float64)
+    paradox_gap = float("inf")
+    res_norm = float(np.linalg.norm(M @ v - rhs))
+    steps = 0
+    for step in range(1, max_steps + 1):
+        v_next = np.linalg.solve(lhs_op, v + tau * rhs)
+        paradox_gap = float(np.linalg.norm(v_next - v))
+        v = v_next
+        res_norm = float(np.linalg.norm(M @ v - rhs))
+        steps = step
+        if res_norm <= tol and paradox_gap <= tol:
+            break
+
+    err_bound = min(res_norm / mu, paradox_gap / (tau * mu))
+    z_out = v[:d].copy()
+    p_out = v[d:].copy()
+    return ShearLineSolution(
+        z=z_out,
+        p=p_out,
+        residual_norm=res_norm,
+        error_upper_bound=float(err_bound),
+        paradox_gap=float(paradox_gap),
+        steps=steps,
+        converged=bool(res_norm <= tol and paradox_gap <= tol),
+        digest=_canonical_f64_sha256(v),
+    )
+
+
+def cayley_key_turn(v: np.ndarray, J: np.ndarray, alpha: float) -> np.ndarray:
+    """Exact orthogonal Cayley key-turn `(I + alpha J)^-1 (I - alpha J) v` (`cayley_turn_isometry`)."""
+    v_arr = require_finite_array(v, "v", dtype=np.float64).reshape(-1)
+    J_arr = require_finite_array(J, "J", dtype=np.float64)
+    alpha_f = require_finite_float(alpha, "alpha")
+    _require(J_arr.ndim == 2 and J_arr.shape[0] == J_arr.shape[1] == v_arr.size, "J shape mismatch")
+    if v_arr.size == 0:
+        return v_arr.copy()
+    sym_err = float(np.max(np.abs(J_arr + J_arr.T)))
+    _require(math.isfinite(sym_err) and max(abs(alpha_f), 1.0) * sym_err <= 1e-12, "J must be skew-symmetric")
+    eye = np.eye(v_arr.size, dtype=np.float64)
+    return np.linalg.solve(eye + alpha_f * J_arr, (eye - alpha_f * J_arr) @ v_arr)
+
+
+def inside_out_bolt_discover(
+    A_base: np.ndarray,
+    skill_deltas: Dict[int, np.ndarray],
+    f_fwd: np.ndarray,
+    b_bolt: np.ndarray,
+    *,
+    top_k: int = 2,
+    d_z: float = 1.0,
+    gamma: float = 1.0,
+) -> List[Tuple[int, float]]:
+    """Zero-cue inside-out bolt skill discovery (`inside_out_bolt_relief_strict_decrease`).
+
+    Computes the base equilibrium `(z_0, p_0)` and ranks candidate skills by exact inside-out
+    adjoint relief `-<p_0, dA_k z_0>` — succeeding even when forward surface cosine is 0.
+    """
+    require_strict_int(top_k, "top_k")
+    _require(top_k >= 1, "top_k must be >= 1")
+    A_arr = require_finite_array(A_base, "A_base", dtype=np.float64)
+    base_sol = solve_shear_line_proximal(A_arr, f_fwd, b_bolt, d_z=d_z, gamma=gamma)
+    scores: List[Tuple[int, float]] = []
+    for sid in sorted(skill_deltas.keys()):
+        sid_i = require_strict_int(sid, "skill_id")
+        dA = require_finite_array(skill_deltas[sid], f"delta[{sid_i}]", dtype=np.float64)
+        _require(dA.shape == A_arr.shape, f"delta[{sid_i}] shape mismatch")
+        relief = float(-np.dot(base_sol.p, dA @ base_sol.z))
+        scores.append((sid_i, relief))
+    scores.sort(key=lambda item: (-item[1], item[0]))
+    return scores[:top_k]
+
+
+class AbelianShearSkillBank:
+    """Integer-scaled canonical Abelian skill bank preserving bit-exact `Hot == Cold` excision."""
+
+    def __init__(self, A_base_int: np.ndarray, scale: int = 1024) -> None:
+        base = _require_strict_int64_array(A_base_int, "A_base_int")
+        _require(base.ndim == 2, "A_base_int must be 2D")
+        scale_i = require_strict_int(scale, "scale", min_value=1, max_value=(1 << 63) - 1)
+        self._base = base.copy()
+        self._scale = scale_i
+        self._skills: Dict[int, np.ndarray] = {}
+
+    def enroll(self, skill_id: int, delta_int: np.ndarray) -> None:
+        sid = require_strict_int(skill_id, "skill_id")
+        dA = _require_strict_int64_array(delta_int, "delta_int")
+        _require(dA.shape == self._base.shape, "delta_int shape mismatch")
+        self._skills[sid] = dA.copy()
+
+    def excise(self, skill_id: int) -> bool:
+        sid = require_strict_int(skill_id, "skill_id")
+        return self._skills.pop(sid, None) is not None
+
+    def active_ids(self) -> Tuple[int, ...]:
+        return tuple(sorted(self._skills.keys()))
+
+    def materialized_int(self, subset: Optional[Iterable[int]] = None) -> np.ndarray:
+        """Exact canonical sorted-ID integer sum (fail-closed on int64 overflow, deduplicates subset)."""
+        if subset is None:
+            ids = self.active_ids()
+        else:
+            seen_ids = sorted({require_strict_int(s, "subset[]") for s in subset})
+            ids = tuple(s for s in seen_ids if s in self._skills)
+        if not ids:
+            return self._base.copy()
+        acc_obj = self._base.astype(object)
+        for sid in ids:
+            acc_obj = acc_obj + self._skills[sid].astype(object)
+        lo_i = -(1 << 63)
+        hi_i = (1 << 63) - 1
+        for val in acc_obj.flat:
+            if val < lo_i or val > hi_i:
+                raise OverflowError(
+                    f"AbelianShearSkillBank materialized sum {val} exceeds signed int64 bounds."
+                )
+        return acc_obj.astype(np.int64)
+
+    def materialized_float(self, subset: Optional[Iterable[int]] = None) -> np.ndarray:
+        return self.materialized_int(subset).astype(np.float64) / float(self._scale)
+
+    def digest(self) -> str:
+        mat = self.materialized_int()
+        h = hashlib.sha256()
+        h.update(str(mat.shape).encode("utf-8"))
+        h.update(struct.pack("<q", self._scale))
+        h.update(mat.tobytes())
+        return h.hexdigest()
+
+
+# ============================================================================
+# 2. Pre-Layer Orthogonal Robe Un-Aliasing (`OrthogonalRobeUnaliasing`)
+# ============================================================================
+
+
+@dataclass(frozen=True)
+class HouseholderRobe:
+    """Non-destructive pre-layer orthogonal Householder reflection `H_u(x) = x - 2 <u,x>/||u||^2 u`."""
+
+    u: np.ndarray
+
+    def __post_init__(self) -> None:
+        arr = require_finite_array(self.u, "u", dtype=np.float64).reshape(-1)
+        _require(arr.size > 0, "Householder reflection axis u must be non-empty")
+        scale = float(np.max(np.abs(arr)))
+        _require(scale > 0.0 and math.isfinite(scale), "Householder reflection axis u must be nonzero")
+        object.__setattr__(self, "u", arr.copy())
+
+    def _unit_axis(self) -> np.ndarray:
+        scale = float(np.max(np.abs(self.u)))
+        u_s = self.u / scale
+        return u_s / float(np.linalg.norm(u_s))
+
+    def apply(self, x: np.ndarray) -> np.ndarray:
+        x_arr = require_finite_array(x, "x", dtype=np.float64)
+        _require(x_arr.ndim >= 1 and x_arr.shape[-1] == self.u.size, "input dimension mismatch with HouseholderRobe")
+        if x_arr.size == 0:
+            return x_arr.copy()
+        u_unit = self._unit_axis()
+        x_max = float(np.max(np.abs(x_arr)))
+        if x_max == 0.0:
+            return x_arr.copy()
+        if x_max > 1e150 or x_max < 1e-150:
+            # Power-of-2 frexp/ldexp scaling avoids overflow/underflow in intermediate dot products (`B04-F12`)
+            _, exp_m = math.frexp(x_max)
+            xs = np.ldexp(x_arr, -exp_m)
+            proj = np.tensordot(xs, u_unit, axes=([-1], [0]))
+            ys = xs - 2.0 * np.expand_dims(proj, axis=-1) * u_unit
+            return np.ldexp(ys, exp_m)
+        proj = np.tensordot(x_arr, u_unit, axes=([-1], [0]))
+        return x_arr - 2.0 * np.expand_dims(proj, axis=-1) * u_unit
+
+    def rmsnorm_equivariant_check(self, x: np.ndarray, eps: float = 1e-6) -> float:
+        """Return max `|RMSNorm(H_u x) - H_u(RMSNorm(x))|` (theoretically 0)."""
+        x_arr = require_finite_array(x, "x", dtype=np.float64).reshape(-1)
+        require_finite_float(eps, "eps")
+        _require(eps > 0.0, "eps must be positive")
+
+        def rms(v: np.ndarray) -> np.ndarray:
+            return v / np.sqrt(float(np.mean(v * v)) + eps)
+
+        return float(np.max(np.abs(rms(self.apply(x_arr)) - self.apply(rms(x_arr)))))
+
+
+def construct_unaliasing_robe(w: np.ndarray, x1: np.ndarray, x2: np.ndarray) -> HouseholderRobe:
+    """Closed-form pre-layer Householder robe `u = w + (x1 - x2)` un-aliasing `ker(W)` (`pre_layer_householder_unaliases_kernel`)."""
+    w_arr = require_finite_array(w, "w", dtype=np.float64).reshape(-1)
+    x1_arr = require_finite_array(x1, "x1", dtype=np.float64).reshape(-1)
+    x2_arr = require_finite_array(x2, "x2", dtype=np.float64).reshape(-1)
+    _require(w_arr.size == x1_arr.size == x2_arr.size and w_arr.size > 0, "dimension mismatch")
+    delta = x1_arr - x2_arr
+    _require(float(np.max(np.abs(w_arr))) > 0.0 and float(np.max(np.abs(delta))) > 0.0, "w and x1-x2 must be nonzero")
+    u = w_arr + delta
+    if float(np.max(np.abs(u))) <= 1e-12 * max(float(np.max(np.abs(w_arr))), float(np.max(np.abs(delta)))):
+        u = w_arr - delta
+    return HouseholderRobe(u=u)
+
+
+class RoutedRobeBank:
+    """Routed pre-layer orthogonal robe registry with exact `Hot == Cold` excision."""
+
+    def __init__(self, W_frozen: np.ndarray) -> None:
+        W = require_finite_array(W_frozen, "W_frozen", dtype=np.float64)
+        _require(W.ndim == 2, "W_frozen must be 2D")
+        self._W = W.copy()
+        self._robes: Dict[int, HouseholderRobe] = {}
+
+    def enroll_robe(self, skill_id: int, robe: HouseholderRobe) -> None:
+        sid = require_strict_int(skill_id, "skill_id")
+        _require(robe.u.size == self._W.shape[1], "robe dim must match frozen trunk input dim")
+        self._robes[sid] = robe
+
+    def excise_robe(self, skill_id: int) -> bool:
+        sid = require_strict_int(skill_id, "skill_id")
+        return self._robes.pop(sid, None) is not None
+
+    def forward(self, x: np.ndarray, route_id: Optional[int] = None) -> np.ndarray:
+        x_arr = require_finite_array(x, "x", dtype=np.float64)
+        if route_id is not None:
+            rid = require_strict_int(route_id, "route_id")
+            if rid in self._robes:
+                x_arr = self._robes[rid].apply(x_arr)
+        return x_arr @ self._W.T
+
+    def digest(self) -> str:
+        h = hashlib.sha256()
+        h.update(_canonical_f64_sha256(self._W).encode("utf-8"))
+        for sid in sorted(self._robes.keys()):
+            h.update(struct.pack("<q", sid))
+            h.update(_canonical_f64_sha256(self._robes[sid].u).encode("utf-8"))
+        return h.hexdigest()
+
+
+# ============================================================================
+# 3. ETH Alexandrov Causal Diamond & Multi-Hop CR-MTS (`ETHCausalDiamondSynthesis`)
+# ============================================================================
+
+
+@dataclass(frozen=True)
+class TimelineResult:
+    """Certified multi-hop zero-cue timeline solution or exact abstention proof."""
+
+    found: bool
+    chain: Tuple[int, ...]
+    diamond_size: int
+    original_skill_count: int
+    nodes_explored: int
+    pruned_ratio: float
+    digest: str
+
+
+def alexandrov_causal_diamond(
+    num_skills: int,
+    edges: Sequence[Tuple[int, int]],
+    start_nodes: Sequence[int],
+    goal_nodes: Sequence[int],
+    hops: int,
+    excised: Optional[Iterable[int]] = None,
+) -> Tuple[int, ...]:
+    """Compute the exact H-hop Alexandrov Causal Diamond `J^+(start) ∩ J^-(goal)` (`alexandrov_causal_diamond_kernel_sound`)."""
+    require_strict_int(num_skills, "num_skills")
+    require_strict_int(hops, "hops")
+    _require(num_skills >= 0 and hops >= 1, "invalid num_skills or hops")
+    dead = {require_strict_int(s, "excised[]") for s in (excised or ())}
+    fwd: Dict[int, List[int]] = {i: [] for i in range(num_skills) if i not in dead}
+    bwd: Dict[int, List[int]] = {i: [] for i in range(num_skills) if i not in dead}
+    for u, v in edges:
+        ui = require_strict_int(u, "edge.u")
+        vi = require_strict_int(v, "edge.v")
+        if ui in fwd and vi in fwd:
+            fwd[ui].append(vi)
+            bwd[vi].append(ui)
+
+    dist_f: Dict[int, int] = {}
+    frontier = [s_i for s_i in (require_strict_int(s, "start_nodes[]") for s in start_nodes) if s_i in fwd]
+    for s in frontier:
+        dist_f[s] = 0
+    step = 0
+    while frontier and step < hops - 1:
+        nxt: List[int] = []
+        for u in frontier:
+            for v in fwd[u]:
+                if v not in dist_f:
+                    dist_f[v] = step + 1
+                    nxt.append(v)
+        frontier = nxt
+        step += 1
+
+    dist_b: Dict[int, int] = {}
+    frontier = [g_i for g_i in (require_strict_int(g, "goal_nodes[]") for g in goal_nodes) if g_i in bwd]
+    for g in frontier:
+        dist_b[g] = 0
+    step = 0
+    while frontier and step < hops - 1:
+        nxt = []
+        for v in frontier:
+            for u in bwd[v]:
+                if u not in dist_b:
+                    dist_b[u] = step + 1
+                    nxt.append(u)
+        frontier = nxt
+        step += 1
+
+    surviving = sorted(
+        u for u in dist_f.keys()
+        if u in dist_b and (dist_f[u] + dist_b[u] <= hops - 1)
+    )
+    return tuple(surviving)
+
+
+def solve_chain_dp_cr_mts(
+    num_skills: int,
+    edges: Sequence[Tuple[int, int]],
+    start_nodes: Sequence[int],
+    goal_nodes: Sequence[int],
+    hops: int,
+    *,
+    excised: Optional[Iterable[int]] = None,
+) -> TimelineResult:
+    """Exact treewidth-1 FPT chain DP inside the Alexandrov Causal Diamond (`chain_dp_iff_exists_valid_timeline`).
+
+    Runs in `O(H * |E_diamond|)` with bit-exact `Hot == Cold` commutation under `excised`.
+    """
+    diamond = alexandrov_causal_diamond(num_skills, edges, start_nodes, goal_nodes, hops, excised=excised)
+    diamond_set = set(diamond)
+    adj: Dict[int, List[int]] = {u: [] for u in diamond}
+    for u, v in edges:
+        ui = require_strict_int(u, "edge.u")
+        vi = require_strict_int(v, "edge.v")
+        if ui in diamond_set and vi in diamond_set:
+            adj[ui].append(vi)
+    for u in adj:
+        adj[u] = sorted(set(adj[u]))
+
+    goal_set = {g_i for g_i in (require_strict_int(g, "goal_nodes[]") for g in goal_nodes) if g_i in diamond_set}
+    start_sorted = sorted(
+        {s_i for s_i in (require_strict_int(s, "start_nodes[]") for s in start_nodes) if s_i in diamond_set}
+    )
+
+    # Backward DP: dp[t][u] = canonical smallest valid next hop from u at layer t (0..hops-1)
+    dp: List[Dict[int, Optional[int]]] = [{} for _ in range(hops)]
+    nodes_explored = 0
+    for g in sorted(goal_set):
+        dp[hops - 1][g] = None
+        nodes_explored += 1
+
+    for t in range(hops - 2, -1, -1):
+        nxt_layer = dp[t + 1]
+        for u in diamond:
+            nodes_explored += 1
+            for v in adj[u]:
+                if v in nxt_layer:
+                    dp[t][u] = v
+                    break
+
+    chain: List[int] = []
+    for s in start_sorted:
+        if s in dp[0]:
+            cur: Optional[int] = s
+            for t in range(hops):
+                _require(cur is not None, "DP pointer invariant violated")
+                chain.append(int(cur))  # type: ignore[arg-type]
+                cur = dp[t][int(cur)]  # type: ignore[arg-type]
+            break
+
+    h = hashlib.sha256()
+    h.update(struct.pack("<q", 1 if chain else 0))
+    for nid in chain:
+        h.update(struct.pack("<q", nid))
+    for nid in diamond:
+        h.update(struct.pack("<q", nid))
+
+    pruned_ratio = 1.0 - (len(diamond) / float(num_skills)) if num_skills > 0 else 0.0
+    return TimelineResult(
+        found=bool(chain),
+        chain=tuple(chain),
+        diamond_size=len(diamond),
+        original_skill_count=int(num_skills),
+        nodes_explored=nodes_explored,
+        pruned_ratio=float(pruned_ratio),
+        digest=h.hexdigest(),
+    )
+
+
+# ============================================================================
+# 5. P1 Contradictory & Overlapping Multi-Skill Arbitration (`ConflictArbitrationVerified`)
+# ============================================================================
+
+PRIORITY_TIER_GLOBAL: int = 1
+PRIORITY_TIER_REPO: int = 2
+PRIORITY_TIER_HOTFIX: int = 3
+VALID_COMPOSITION_POLICIES: Tuple[str, ...] = ("exact_z", "priority_exact_z", "proximal_shear")
+
+
+@dataclass(frozen=True)
+class ConflictSkillSpec:
+    """Arbitration metadata mirroring `lean/ConflictArbitrationVerified.lean:SkillEntry`."""
+
+    skill_id: str
+    lane: str
+    conflict_scope: Optional[str] = None
+    priority_tier: int = PRIORITY_TIER_GLOBAL
+
+    def __post_init__(self) -> None:
+        require_utf8_str(self.skill_id, "ConflictSkillSpec.skill_id", allow_empty=False)
+        require_utf8_str(self.lane, "ConflictSkillSpec.lane", allow_empty=False)
+        if self.conflict_scope is not None:
+            require_utf8_str(self.conflict_scope, "ConflictSkillSpec.conflict_scope", allow_empty=False)
+        require_strict_int(self.priority_tier, "priority_tier", min_value=0)
+
+
+def arbitrate_conflicting_skills(
+    specs: Sequence[ConflictSkillSpec],
+) -> Tuple[Tuple[str, ...], Dict[str, str]]:
+    """Deterministic `k!` permutation-invariant scope-priority arbitration (`ConflictArbitrationVerified.lean`).
+
+    Rules:
+      1. Unconditional `SAFETY` dominance: if ANY active skill has `lane.lower() == "safety"`,
+         ONLY `SAFETY` skills survive; every non-safety skill (even `HOTFIX` / `priority_tier=10^9`)
+         is suppressed with reason `"SUPPRESSED_BY_SAFETY_VETO"`.
+      2. Complementary non-conflicting preservation: skills with `conflict_scope is None` always survive.
+      3. Within each `(lane, conflict_scope)` group: the unique active skill maximizing
+         `(priority_tier DESC, skill_id ASC)` wins; all lower-ranked competitors are suppressed.
+         Excising the winner snaps bit-identically back to the next surviving tier (`Hot == Cold`).
+
+    Returns `(surviving_skill_ids_sorted, suppressed_map_sid_to_reason)`.
+    """
+    dedup: Dict[str, ConflictSkillSpec] = {}
+    for sp in specs:
+        if not isinstance(sp, ConflictSkillSpec):
+            raise TypeError(f"Expected ConflictSkillSpec, got {type(sp).__name__}.")
+        if sp.skill_id in dedup and dedup[sp.skill_id] != sp:
+            raise ValueError(f"Conflicting duplicate ConflictSkillSpec for skill_id={sp.skill_id!r}.")
+        dedup[sp.skill_id] = sp
+
+    safety_ids = sorted(sid for sid, sp in dedup.items() if sp.lane.lower() == "safety")
+    if safety_ids:
+        suppressed = {
+            sid: "SUPPRESSED_BY_SAFETY_VETO"
+            for sid in sorted(dedup.keys())
+            if sid not in safety_ids
+        }
+        return tuple(safety_ids), suppressed
+
+    survivors: List[str] = []
+    suppressed_map: Dict[str, str] = {}
+    scoped_groups: Dict[Tuple[str, str], List[ConflictSkillSpec]] = {}
+
+    for sid in sorted(dedup.keys()):
+        sp = dedup[sid]
+        if sp.conflict_scope is None:
+            survivors.append(sid)
+        else:
+            scoped_groups.setdefault((sp.lane.lower(), sp.conflict_scope), []).append(sp)
+
+    for (lane_k, scope_k) in sorted(scoped_groups.keys()):
+        group = scoped_groups[(lane_k, scope_k)]
+        # Canonical total order: priority_tier DESC, skill_id ASC (`dominatesKey`)
+        winner = min(group, key=lambda s: (-int(s.priority_tier), s.skill_id))
+        survivors.append(winner.skill_id)
+        for sp in group:
+            if sp.skill_id != winner.skill_id:
+                suppressed_map[sp.skill_id] = (
+                    f"OVERRIDDEN_BY:{winner.skill_id}(tier={winner.priority_tier},scope={scope_k})"
+                )
+
+    survivors.sort()
+    return tuple(survivors), suppressed_map
+
+
+def proximal_clamp_int64(
+    acc_z: np.ndarray,
+    *,
+    max_l2_radius: float,
+    quantum_bits: int = 12,
+) -> np.ndarray:
+    """Permutation-invariant deterministic radial proximal L2 projection on the exact `int64` grid.
+
+    Depends SOLELY on the exact Abelian integer sum `acc_z` (zero order dependence across all `k!`
+    enrollment permutations, exact identity below `max_l2_radius`, and bit-exact `Hot == Cold`!).
+    """
+    rad = require_finite_float(max_l2_radius, "max_l2_radius", min_value=1e-9)
+    qb = require_strict_int(quantum_bits, "quantum_bits", min_value=0, max_value=60)
+    arr = _require_strict_int64_array(acc_z, "acc_z")
+    if arr.size == 0:
+        return arr.copy()
+    r_q = max(1, int(round(Fraction(rad) * (1 << qb))))
+    vals = [int(v) for v in arr.ravel().tolist()]
+    norm2 = sum(v * v for v in vals)
+    if norm2 <= r_q * r_q:
+        return arr.copy()
+    # Exact upward integer sqrt ceil(sqrt(norm2)) + floor toward zero guarantees ||out||_2 <= r_q unconditionally (`B04-F03`)!
+    denom = math.isqrt(norm2 - 1) + 1
+    out_vals: List[int] = []
+    for v in vals:
+        if v == 0:
+            out_vals.append(0)
+            continue
+        sign = -1 if v < 0 else 1
+        q = (abs(v) * r_q) // denom
+        out_vals.append(sign * q)
+    return np.array(out_vals, dtype=np.int64).reshape(arr.shape)

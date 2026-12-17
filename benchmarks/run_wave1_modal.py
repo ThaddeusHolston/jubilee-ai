@@ -79,8 +79,13 @@ def _build_bundle_tar_gz() -> Tuple[bytes, str, List[str]]:
         raise FileNotFoundError(f"Missing standalone 15-task loader at {loader_script}")
 
     file_map: List[tuple[Path, str]] = []
-    for p in sorted(src_pkg.glob("*.py")):
-        file_map.append((p, f"src/jubilee_ai/{p.name}"))
+    for p in sorted(src_pkg.rglob("*"), key=lambda x: x.relative_to(src_pkg).as_posix()):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(src_pkg)
+        if "__pycache__" in rel.parts or p.suffix in (".pyc", ".pyo"):
+            continue
+        file_map.append((p, f"src/jubilee_ai/{rel.as_posix()}"))
     file_map.append((wave1_script, f"benchmarks/{wave1_script.name}"))
     file_map.append((loader_script, f"benchmarks/{loader_script.name}"))
 
@@ -161,7 +166,8 @@ def _execute_wave1_in_container(
         log_lines: List[str] = []
         timed_out = False
         try:
-            assert proc.stdout is not None
+            if proc.stdout is None:
+                raise RuntimeError("wave1 subprocess stdout pipe unavailable")
             for line in proc.stdout:
                 print(f"[wave1] {line}", end="", flush=True)
                 log_lines.append(line)
@@ -255,8 +261,20 @@ def main(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     saved_paths: List[str] = []
+    out_dir_resolved = out_dir.resolve()
     for fname, content in sorted(res.get("artifacts", {}).items()):
-        dst = out_dir / fname
+        if (
+            not isinstance(fname, str)
+            or "/" in fname
+            or "\\" in fname
+            or "\x00" in fname
+            or Path(fname).name != fname
+            or not fname.endswith(".json")
+        ):
+            raise ValueError(f"Unsafe artifact filename returned by worker: {fname!r}")
+        dst = (out_dir_resolved / fname).resolve()
+        if dst.parent != out_dir_resolved:
+            raise ValueError(f"Artifact path escaped out_dir: {fname!r}")
         dst.write_text(content, encoding="utf-8")
         saved_paths.append(dst.relative_to(REPO_ROOT).as_posix())
 

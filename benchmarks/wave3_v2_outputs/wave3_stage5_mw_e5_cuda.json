@@ -1,0 +1,19 @@
+{
+  "all_kill_bars_passed": true,
+  "early_exit_block_rate_pct": 99.9646,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "k65536_extreme_cancellation_mismatches": 0,
+  "logical_wire_bytes_per_element": 8.2624,
+  "mismatches_vs_320bit_kulisch_64k": 0,
+  "mismatches_vs_mwe4_144m": 0,
+  "mwe4_cuda_latency_ms": 17.0404,
+  "mwe5_cuda_latency_ms": 30.0052,
+  "perm16_mismatches_144m": 0,
+  "positive_control_unpinned_bf16_mismatches_64k": 38433,
+  "replayed_blocks": 2,
+  "total_blocks": 5648,
+  "tp_elements": 1445888,
+  "tp_leaves": 8,
+  "wall_clock_sec": 17.8,
+  "wire_compression_vs_mwe4_x": 4.841
+}

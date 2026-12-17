@@ -1,0 +1,7 @@
+{
+  "schema": "jubilee_p1_p4_manifest_v1",
+  "version": "5.2.0",
+  "live_cuda": true,
+  "model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "engine_source_tree_sha256": "a9bfc2eebd1e2ff6006f61c279b486ba4f1e4b03ac1d3c52e3390c7d86a952e7"
+}

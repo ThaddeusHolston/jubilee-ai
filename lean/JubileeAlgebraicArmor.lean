@@ -20,7 +20,7 @@ Hostile Red-Team Assault (`B01`–`B15`) into 7 machine-checked algebraic laws:
   Law 4 : Subset-Monotone Symmetric L1 Multiset Guard (`GESB-Z` Excision Safety)
           (`symL1Ok_perm`, `symL1Ok_sublist`, `symL1Ok_implies_abs_sum_le`,
            `non_monotone_sum_guard_breaks_excision_witness`)
-  Law 5 : Unconditional High-Water-Mark Anti-Rollback WAL (`B01 F-01` Fix)
+  Law 5 : Authenticated commit-tip recovery with a trusted freshness anchor
           (`corrupt_state_stale_wal_rollback_impossible` — NO `s.validDigest = true`
            assumption!, `hwm_crash_dichotomy_exact`,
            `without_hwm_corrupt_state_rollback_witness`)
@@ -402,7 +402,7 @@ theorem non_monotone_sum_guard_breaks_excision_witness :
 
 
 /-! ===========================================================================
-    LAW 5: UNCONDITIONAL HIGH-WATER-MARK ANTI-ROLLBACK WAL (`B01 F-01` FIX)
+    LAW 5: COMMIT-TIP RECOVERY UNDER AN INDEPENDENT FRESHNESS ANCHOR
 =========================================================================== -/
 
 /-- Framed snapshot image stored in `state.bin` or inside `wal.log`. -/
@@ -419,123 +419,162 @@ structure WALFrame (α : Type) where
   validFrameDigest : Bool
   deriving DecidableEq, Repr
 
-/-- Redundant authenticated monotonic high-water-mark anchor (`epoch.hwm`). -/
-structure HighWaterMark where
-  epoch       : Nat
-  validDigest : Bool
+/-- A schema/installation-separated epoch with a digest of the complete committed
+    image (including its replay tip). Digests are abstract identifiers here. -/
+structure CommitTip where
+  domain : Nat
+  epoch : Nat
+  digest : Nat
   deriving DecidableEq, Repr
 
-/-- Extended filesystem snapshot including `epoch.hwm`. -/
+structure HighWaterMark where
+  tip : CommitTip
+  macOK : Bool
+  deriving DecidableEq, Repr
+
+/-- walLog is a *fully replayed* candidate, including validation of every
+    required link. The independent monotone anchor is not on this disk. -/
 structure HWMDiskState (α : Type) where
   stateBin : Option (WALImage α)
-  walLog   : Option (WALFrame α)
-  hwm      : Option HighWaterMark
+  walLog : Option (WALFrame α)
+  hwm : Option HighWaterMark
   deriving DecidableEq, Repr
 
-/-- Validated epoch floor from `epoch.hwm` (0 if absent/invalid). -/
-def hwmFloor (h : Option HighWaterMark) : Nat :=
-  match h with
-  | some m => if m.validDigest then m.epoch else 0
-  | none   => 0
+def tipOf {α : Type} (domain : Nat) (hash : α → Nat) (s : WALImage α) : CommitTip :=
+  ⟨domain, s.epoch, hash s.payload⟩
 
-/--
-Law-5 Hardened Monotonic WAL Recovery (`recoverAtomicHWM`):
-  1. Validate `state.bin` (if present and digest valid).
-  2. Enforce `floorEpoch = max(validState.epoch, hwmFloor d.hwm)`.
-  3. Replay `wal.log` ONLY if:
-       - `w.validFrameDigest = true` AND `w.image.validDigest = true`
-       - `w.txId = w.image.epoch` (strict tx-epoch binding — closing `B01 F-08`)
-       - `w.image.epoch ≥ hwmFloor d.hwm` (unconditional HWM anti-rollback — closing `B01 F-01`!)
-       - AND if `state.bin` is valid: strictly `w.image.epoch > s.epoch` (closing conflicting same-epoch overwrites!).
-  4. Otherwise return `validState` (or `none` fail-closed if `state.bin` is corrupt/absent).
--/
-def recoverAtomicHWM {α : Type} (d : HWMDiskState α) : Option (WALImage α) :=
-  let validState : Option (WALImage α) :=
-    match d.stateBin with
-    | some s => if s.validDigest then some s else none
-    | none   => none
-  let floorE : Nat := hwmFloor d.hwm
-  match d.walLog with
-  | some w =>
-      if w.validFrameDigest && w.image.validDigest && decide (w.txId = w.image.epoch) &&
-         decide (floorE ≤ w.image.epoch) then
-        match validState with
-        | some s => if s.epoch < w.image.epoch then some w.image else some s
-        | none   => some w.image
-      else
-        validState
-  | none => validState
+def matchesTip {α : Type} (domain : Nat) (hash : α → Nat) (tip : CommitTip)
+    (s : WALImage α) : Bool :=
+  s.validDigest && decide (tipOf domain hash s = tip)
 
-/--
-Theorem L5.1 (Unconditional Corrupt-State Anti-Rollback — Closing `B01 F-01` CRITICAL!):
-WITHOUT assuming `state.bin` is valid (`stateBin` may be corrupted `validDigest = false` OR `none`),
-if `epoch.hwm` holds valid high-water epoch `eHwm` and an attacker replays ANY stale authentic
-`wal.log` with `w.image.epoch < eHwm`, `recoverAtomicHWM` NEVER recovers `w.image`
-(and returns `none` fail-closed whenever `state.bin` is corrupt or absent)!
--/
+/-- The anchor is read through a trusted interface. Its absence never means genesis.
+    The same exact test applies to both candidates. No lower or higher epoch fallback. -/
+def recoverAtomicHWM {α : Type} (domain : Nat) (hash : α → Nat)
+    (anchor : Option CommitTip) (d : HWMDiskState α) : Option (WALImage α) := do
+  let a ← anchor
+  let m ← d.hwm
+  if m.macOK && decide (m.tip = a) then
+    let state := d.stateBin.filter (matchesTip domain hash a)
+    match d.walLog with
+    | some w =>
+        if w.validFrameDigest && decide (w.txId = w.image.epoch) &&
+            matchesTip domain hash a w.image then some w.image else state
+    | none => state
+  else none
+
+theorem recovered_tip_exact {α : Type} (dom : Nat) (hash : α → Nat)
+    (a : Option CommitTip) (d : HWMDiskState α) (s : WALImage α)
+    (h : recoverAtomicHWM dom hash a d = some s) :
+    s.validDigest = true ∧ a = some (tipOf dom hash s) ∧
+      d.hwm = some ⟨tipOf dom hash s, true⟩ := by
+  rcases d with ⟨st, wal, mark⟩
+  cases a with
+  | none => simp [recoverAtomicHWM] at h
+  | some t =>
+    cases mark with
+    | none => simp [recoverAtomicHWM] at h
+    | some m =>
+      simp only [recoverAtomicHWM, bind, Option.bind, Bool.and_eq_true, decide_eq_true_eq] at h
+      split at h
+      · rename_i ok
+        have pass : matchesTip dom hash t s = true := by
+          cases wal with
+          | none =>
+            simp only [Option.filter_eq_some_iff] at h
+            exact h.2
+          | some w =>
+            simp only at h
+            split at h
+            · rename_i hw
+              cases Option.some.inj h
+              exact hw.2
+            · exact (Option.filter_eq_some_iff.mp h).2
+        simp [matchesTip] at pass
+        rcases m with ⟨mt, valid⟩
+        simp only at ok
+        simp [pass.1, pass.2, ok.1, ok.2]
+      · contradiction
+
+/-- Only binding at the committed payload among accepted candidates is needed. -/
+theorem recover_committed_only {α : Type} (dom : Nat) (hash : α → Nat)
+    (d : HWMDiskState α) (c s : WALImage α) (hc : c.validDigest = true)
+    (binding : ∀ x, hash x = hash c.payload → x = c.payload)
+    (h : recoverAtomicHWM dom hash (some (tipOf dom hash c)) d = some s) :
+    s = c := by
+  obtain ⟨hs, ht, _⟩ := recovered_tip_exact _ _ _ _ _ h
+  simp [tipOf] at ht
+  have he := binding s.payload ht.2.symm
+  rcases s with ⟨se, sp, sv⟩
+  rcases c with ⟨ce, cp, cv⟩
+  change sp = cp at he
+  have e : ce = se := ht.1
+  change sv = true at hs
+  change cv = true at hc
+  rw [e, he, hs, hc]
+
 theorem corrupt_state_stale_wal_rollback_impossible {α : Type}
-    (stateBin : Option (WALImage α))
-    (w : WALFrame α)
-    (eHwm : Nat)
-    (hlt : w.image.epoch < eHwm)
+    (stateBin : Option (WALImage α)) (w : WALFrame α) (t : CommitTip)
+    (dom : Nat) (hash : α → Nat) (hlt : w.image.epoch < t.epoch)
     (hcorrupt : ∀ s : WALImage α, stateBin = some s → s.validDigest = false) :
-    recoverAtomicHWM { stateBin := stateBin, walLog := some w, hwm := some ⟨eHwm, true⟩ } = none := by
-  have hnotle : ¬ (eHwm ≤ w.image.epoch) := Nat.not_le.mpr hlt
-  have hvs : (match stateBin with
-              | some s => if s.validDigest then some s else none
-              | none => none) = none := by
-    cases stateBin with
-    | none => rfl
-    | some s =>
-        have hf := hcorrupt s rfl
-        simp [hf]
-  simp [recoverAtomicHWM, hwmFloor, hnotle, hvs]
+    recoverAtomicHWM dom hash (some t) ⟨stateBin, some w, some ⟨t, true⟩⟩ = none := by
+  have hne : tipOf dom hash w.image ≠ t := fun e => (Nat.ne_of_lt hlt) (congrArg CommitTip.epoch e)
+  cases stateBin with
+  | none => simp [recoverAtomicHWM, matchesTip, hne]
+  | some s =>
+    have hv := hcorrupt s rfl
+    simp [recoverAtomicHWM, matchesTip, hne, hv, Option.filter]
 
-/-- The 5 atomic commit phases with `epoch.hwm` updated after WAL commit. -/
+theorem stale_valid_snapshot_rejected {α : Type} (s : WALImage α) (t : CommitTip)
+    (dom : Nat) (hash : α → Nat) (hlt : s.epoch < t.epoch) :
+    recoverAtomicHWM dom hash (some t) ⟨some s, none, some ⟨t, true⟩⟩ = none := by
+  have hne : tipOf dom hash s ≠ t := fun e => (Nat.ne_of_lt hlt) (congrArg CommitTip.epoch e)
+  simp [recoverAtomicHWM, matchesTip, hne, Option.filter]
+
+theorem missing_anchor_rejected {α : Type} (dom : Nat) (hash : α → Nat) (d : HWMDiskState α) :
+    recoverAtomicHWM dom hash none d = none := by rfl
+
 inductive HWMCrashPhase where
-  | preWrite             -- Before `wal.log` committed (`hwm` still `prev.epoch`)
-  | walUnsynced          -- Truncated/corrupt `wal.log` (`hwm` still `prev.epoch`)
-  | walCommittedPreApply -- `wal.log` committed, `hwm` updated to `next.epoch`, before `state.bin` replaced
-  | postApplyPreGc       -- `state.bin` replaced with `next`, `hwm = next.epoch`, before `wal.log` unlinked
-  | postGc               -- Clean completion (`wal.log` unlinked)
+  | preWrite | walUnsynced | prepared | walCommittedPreApply | postApplyPreGc | postGc
   deriving DecidableEq, Repr
 
-def crashAtHWM {α : Type} (prev next : WALImage α) (tornWal : WALFrame α) :
-    HWMCrashPhase → HWMDiskState α
-  | .preWrite =>
-      { stateBin := some prev, walLog := none, hwm := some ⟨prev.epoch, true⟩ }
-  | .walUnsynced =>
-      { stateBin := some prev, walLog := some { tornWal with validFrameDigest := false }, hwm := some ⟨prev.epoch, true⟩ }
-  | .walCommittedPreApply =>
-      { stateBin := some prev, walLog := some ⟨next.epoch, next, true⟩, hwm := some ⟨next.epoch, true⟩ }
-  | .postApplyPreGc =>
-      { stateBin := some next, walLog := some ⟨next.epoch, next, true⟩, hwm := some ⟨next.epoch, true⟩ }
-  | .postGc =>
-      { stateBin := some next, walLog := none, hwm := some ⟨next.epoch, true⟩ }
+def crashAtHWM {α : Type} (dom : Nat) (hash : α → Nat)
+    (prev next : WALImage α) (torn : WALFrame α) :
+    HWMCrashPhase → CommitTip × HWMDiskState α :=
+  let mk := fun (c s : WALImage α) (w : Option (WALFrame α)) =>
+    let t := tipOf dom hash c
+    (t, HWMDiskState.mk (some s) w (some ⟨t, true⟩))
+  let good := some (WALFrame.mk next.epoch next true)
+  fun phase => match phase with
+    | .preWrite => mk prev prev none
+    | .walUnsynced => mk prev prev (some {torn with validFrameDigest := false})
+    | .prepared => mk prev prev good
+    | .walCommittedPreApply => mk next prev good
+    | .postApplyPreGc => mk next next good
+    | .postGc => mk next next none
 
-/-- Theorem L5.2 (Exact Crash-Cut Dichotomy under HWM Commit):
-    For any valid `prev` and `next` with strict epoch advance `prev.epoch < next.epoch`,
-    ALL 5 crash phases recover cleanly to `some prev` (pre-commit) or `some next` (post-commit). -/
-theorem hwm_crash_dichotomy_exact {α : Type}
-    (prev next : WALImage α) (tornWal : WALFrame α)
-    (hp : prev.validDigest = true)
-    (hn : next.validDigest = true)
-    (hlt : prev.epoch < next.epoch)
-    (phase : HWMCrashPhase) :
-    recoverAtomicHWM (crashAtHWM prev next tornWal phase) = some prev ∨
-    recoverAtomicHWM (crashAtHWM prev next tornWal phase) = some next := by
-  cases phase <;> simp [crashAtHWM, recoverAtomicHWM, hwmFloor, hp, hn, hlt]
+/-- With both signed HWM generations staged, model the record selected by the
+    independent commit pointer. A durable prepared WAL alone is not a commit. -/
+theorem hwm_crash_dichotomy_exact {α : Type} (dom : Nat) (hash : α → Nat)
+    (prev next : WALImage α) (torn : WALFrame α)
+    (hp : prev.validDigest = true) (hn : next.validDigest = true)
+    (hlt : prev.epoch < next.epoch) (phase : HWMCrashPhase) :
+    let p := crashAtHWM dom hash prev next torn phase
+    recoverAtomicHWM dom hash (some p.1) p.2 =
+      some (match phase with
+        | .preWrite | .walUnsynced | .prepared => prev
+        | _ => next) := by
+  have ne : tipOf dom hash next ≠ tipOf dom hash prev :=
+    fun e => (Nat.ne_of_lt hlt) (congrArg CommitTip.epoch e.symm)
+  cases phase <;> simp [crashAtHWM, recoverAtomicHWM, matchesTip, hp, hn, ne, Option.filter]
 
-/-- Obstruction Witness L5.3 (`B01 F-01` Contrast):
-    Without `hwm` (`hwm = none`), a 1-byte flip in Epoch-2 `state.bin` + stale Epoch-1 `wal.log`
-    resurrects Epoch-1 (`some s1`), whereas with `hwm = some ⟨2, true⟩` recovery fails closed (`none`). -/
+/-- A valid old MAC can be replayed if the external anchor can also be rolled back. -/
 theorem without_hwm_corrupt_state_rollback_witness :
-    let s1 : WALImage Nat := ⟨1, 100, true⟩
-    let s2Corrupt : WALImage Nat := ⟨2, 200, false⟩
-    let staleWal : WALFrame Nat := ⟨1, s1, true⟩
-    recoverAtomicHWM { stateBin := some s2Corrupt, walLog := some staleWal, hwm := none } = some s1 ∧
-    recoverAtomicHWM { stateBin := some s2Corrupt, walLog := some staleWal, hwm := some ⟨2, true⟩ } = none := by
-  simp [recoverAtomicHWM, hwmFloor]
+    let s : WALImage Nat := ⟨1, 100, true⟩
+    let t := tipOf 0 id s
+    let d : HWMDiskState Nat := ⟨some ⟨2, 200, false⟩, some ⟨1, s, true⟩, some ⟨t, true⟩⟩
+    recoverAtomicHWM 0 id (some t) d = some s ∧
+    recoverAtomicHWM 0 id (some ⟨0, 2, 200⟩) d = none ∧
+    recoverAtomicHWM 0 id none d = none := by decide
 
 
 /-! ===========================================================================
@@ -697,7 +736,7 @@ theorem jubilee_algebraic_armor_capstone
     (symL1Ok M ys ∧ Int.natAbs (listIntSum ys) ≤ M) ∧
     -- Law 5: Corrupt-state + stale-WAL rollback impossible under valid HWM
     (∀ (w : WALFrame Nat) (eHwm : Nat), w.image.epoch < eHwm →
-      recoverAtomicHWM { stateBin := some ⟨eHwm, 0, false⟩, walLog := some w, hwm := some ⟨eHwm, true⟩ } = none) ∧
+      recoverAtomicHWM 0 id (some ⟨0, eHwm, 0⟩) ⟨some ⟨eHwm, 0, false⟩, some w, some ⟨⟨0, eHwm, 0⟩, true⟩⟩ = none) ∧
     -- Law 6: One-shot RCU guard double-release is a no-op
     (releaseRCUGuard (releaseRCUGuard st g) g = releaseRCUGuard st g) ∧
     -- Law 7: Whitelist auditor rejects empty manifest
@@ -710,7 +749,7 @@ theorem jubilee_algebraic_armor_capstone
           ⟨(positive_kleene_gate_rejects_nonfinite lo cap).1,
            (positive_kleene_gate_rejects_nonfinite lo cap).2.1⟩,
           ⟨hys, symL1Ok_implies_abs_sum_le hys⟩,
-          fun w eHwm hlt => corrupt_state_stale_wal_rollback_impossible _ w eHwm hlt (fun _ h => by cases h; rfl),
+          fun w eHwm hlt => corrupt_state_stale_wal_rollback_impossible _ w ⟨0, eHwm, 0⟩ 0 id hlt (fun _ h => by cases h; rfl),
           rcu_double_release_noop st g,
           (whitelist_audit_rejects_empty req rec).1⟩
 
@@ -731,6 +770,17 @@ theorem jubilee_algebraic_armor_nonvacuity_witness :
     ⟨fun _ => 1, fun _ => 1, [⟨1, 0, 1⟩]⟩ ⟨1, 0, 1⟩ [] []
   exact ⟨rfl, hcap.2.2.2.1, hcap.2.2.2.2.1.1, hcap.2.2.2.2.2.1, hcap.2.2.2.2.2.2.2.1, hcap.2.2.2.2.2.2.2.2⟩
 
+/-- Law 6B (`W11-A71-R2-F04`): Same-cycle quarantine exclusion — any skill quarantined in a sleep
+    cycle is immediately recorded in `quarantined` and barred from graduation in that same cycle
+    and all future cycles! -/
+def isConsolidationEligible (quarantined tombstoned : List Nat) (sid : Nat) : Bool :=
+  !(sid ∈ quarantined) && !(sid ∈ tombstoned)
+
+theorem quarantined_skill_never_consolidated_same_cycle (q t : List Nat) (sid : Nat) :
+    isConsolidationEligible (sid :: q) t sid = false := by
+  simp [isConsolidationEligible]
+
+#print axioms quarantined_skill_never_consolidated_same_cycle
 #print axioms encTuple_injective
 #print axioms colon_delim_collision_witness
 #print axioms cstar4_join_comm_live
@@ -745,6 +795,10 @@ theorem jubilee_algebraic_armor_nonvacuity_witness :
 #print axioms symL1Ok_sublist
 #print axioms symL1Ok_implies_abs_sum_le
 #print axioms corrupt_state_stale_wal_rollback_impossible
+#print axioms recovered_tip_exact
+#print axioms recover_committed_only
+#print axioms stale_valid_snapshot_rejected
+#print axioms missing_anchor_rejected
 #print axioms hwm_crash_dichotomy_exact
 #print axioms without_hwm_corrupt_state_rollback_witness
 #print axioms rcu_double_release_noop

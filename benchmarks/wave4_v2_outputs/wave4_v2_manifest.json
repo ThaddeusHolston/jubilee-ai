@@ -1,0 +1,48 @@
+{
+  "backbones_requested": [
+    "Qwen/Qwen2.5-7B-Instruct",
+    "NousResearch/Meta-Llama-3.1-8B-Instruct"
+  ],
+  "benchmark": "Jubilee_AI_v2_1_Wave4_MultiSeed_MultiBackbone_Ed25519",
+  "c7_hardware_confidentiality_disclosure": "Software L2 scrubbing reduces residual timing leakage to 0.000351 bits on NVIDIA L4; 0-bit multi-tenant hardware isolation strictly requires NVIDIA MIG or dedicated GPUs.",
+  "default_backbones": [
+    "Qwen/Qwen2.5-7B-Instruct",
+    "NousResearch/Meta-Llama-3.1-8B-Instruct"
+  ],
+  "default_seeds": [
+    42,
+    101,
+    2026
+  ],
+  "encoder_model_id": "BAAI/bge-m3",
+  "kill_bars": {
+    "K_W4_1_hybrid_hot_eq_cold_required": true,
+    "K_W4_1_hybrid_recall_at_1_min": 0.99,
+    "K_W4_2_exact_bnb_disagreements_max": 0,
+    "K_W4_2_logdet_predation_hijacks_max": 0,
+    "K_W4_3_dyadic_v3_group64_control_exceeds_5pct": true,
+    "K_W4_3_dyadic_v3_group_size": 4,
+    "K_W4_3_dyadic_v3_non_outlier_rel_err_max": 0.05,
+    "K_W4_3_exact_sum_rel_err_max": 1e-10,
+    "K_W4_4_dixon_exact_zero_residual_required": true,
+    "K_W4_4_lemma_cpp_outside_ce_nats_max": 1e-09,
+    "K_W4_4_max_packet_bytes": 32768,
+    "K_W4_5_mw_e4_kulisch_mismatches_max": 0,
+    "K_W4_5_mw_e4_layout_b_bytes_per_elem": 40,
+    "K_W4_5_mw_e5_kulisch_mismatches_max": 0
+  },
+  "seeds_executed": [
+    42,
+    101,
+    2026
+  ],
+  "signature_scheme": "ed25519",
+  "stages": [
+    "hybrid_memory",
+    "router_v4_abelian",
+    "composition_multitoken",
+    "lemma_cpp_dixon_32kib",
+    "mw_e4_layout_b_cuda"
+  ],
+  "version": "2.1.0"
+}

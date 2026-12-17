@@ -1,0 +1,20 @@
+{
+  "engine_source_tree_sha256": "5cd9301400e94509f25e58f36e48b966286c9c92bab776ce2b7da7c86d6eb8a5",
+  "large_model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "mode": "gpu",
+  "schema": "jubilee_v51_stage6_manifest_v1",
+  "seeds": [
+    42,
+    101,
+    2026,
+    7777,
+    31415
+  ],
+  "small_model_id": "Qwen/Qwen2.5-0.5B",
+  "stages": [
+    "stage6a_highres_224_vision_cil",
+    "stage6b_50task_generative_llm_stream",
+    "stage6c_v6_consented_epoch_evolution"
+  ],
+  "version": "5.1.0"
+}

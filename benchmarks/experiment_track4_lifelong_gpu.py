@@ -136,16 +136,24 @@ def main(argv: list[str] | None = None) -> int:
     if not torch.cuda.is_available():
         raise RuntimeError("`--mode gpu` requires an active CUDA GPU; refusing to fabricate GPU receipts on CPU.")
 
-    nvml = NvmlEnergyMonitor(enabled=True)
-    start_mj = nvml.read_energy_mj()
+    # VF-0110: Do NOT charge NVML energy to unexecuted tests (`verified_tests=0`).
+    # Live K-L1..K-L3 stages are executed in `experiment_wave2_tracks1346_clbench_maxwell.py`;
+    # this standalone manifest harness must abstain and refuse to emit a completed live receipt.
     root = RootCredential.from_seed(f"track4-live-gpu-{args.seed}".encode("utf-8"))
-    end_mj = nvml.read_energy_mj()
-    energy_rep = nvml.snapshot_report(start_mj=start_mj, end_mj=end_mj, verified_tests=3)
+    energy_rep = {
+        "status": "UNMEASURED_ABSTAIN",
+        "reason": "standalone_track4_gpu_stages_unexecuted_use_wave2_harness",
+        "verified_tests": 0,
+        "j_per_verified_test_gross": ABSTAIN_TOKEN,
+        "j_per_verified_test_net_above_idle": ABSTAIN_TOKEN,
+    }
 
     envelope = {
+        "epistemic_status": "INCOMPLETE_ABSTAIN",
         "manifest_sha256": manifest_sha,
         "platform": platform.platform(),
         "gpu_name": str(torch.cuda.get_device_name(0)),
+        "executed_kill_bars": [],
         "nvml_energy": energy_rep,
         "manifest": manifest,
     }
@@ -155,11 +163,13 @@ def main(argv: list[str] | None = None) -> int:
         "payload": envelope,
         "canonical_payload_sha256": payload_sha,
         "hmac_signature": root.sign_receipt_payload(payload_sha),
+        "ed25519_public_key_hex": root.ed25519_public_key_hex(),
+        "ed25519_signature": root.sign_receipt_ed25519(payload_sha),
     }
-    rec_path = args.out_dir / "track4_live_gpu_receipt.json"
+    rec_path = args.out_dir / "track4_incomplete_abstain_receipt.json"
     rec_path.write_bytes(canonical_json_bytes(signed))
-    print(f"[track4-gpu] Receipt written -> {rec_path}")
-    return 0
+    print(f"[track4-gpu] INCOMPLETE_ABSTAIN receipt written (verified_tests=0; VF-0110) -> {rec_path}")
+    return 2
 
 
 if __name__ == "__main__":

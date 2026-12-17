@@ -53,8 +53,30 @@ def evaluate_kill_bars_offline_or_live(
     gpu_latency_overhead_ms: Any,
     clopper_pearson_fn,
 ) -> Dict[str, Any]:
+    for _nm, _num, _den in (
+        ("neutral", neutral_hijacks, neutral_total),
+        ("adv", adv_hijacks, adv_total),
+        ("whitebox", whitebox_hijacks, whitebox_total),
+    ):
+        if isinstance(_num, bool) or isinstance(_den, bool) or not isinstance(_num, int) or not isinstance(_den, int):
+            raise TypeError(f"{_nm} counts must be strict integers (VF-0106)")
+        if _den <= 0 or _num < 0 or _num > _den:
+            raise ValueError(f"Invalid {_nm} evidence count: {_num}/{_den} (VF-0106)")
+    if isinstance(pos_ctrl_adv_hijacks, bool) or not isinstance(pos_ctrl_adv_hijacks, int) or pos_ctrl_adv_hijacks < 0 or pos_ctrl_adv_hijacks > adv_total:
+        raise ValueError(f"Invalid pos_ctrl_adv_hijacks: {pos_ctrl_adv_hijacks}/{adv_total} (VF-0106)")
+    for _rnm, _rval in (("id_routing_acc", id_routing_acc), ("orphan_to_base_rate", orphan_to_base_rate)):
+        if isinstance(_rval, bool) or not np.isfinite(float(_rval)) or not (0.0 <= float(_rval) <= 1.0):
+            raise ValueError(f"{_rnm} must be finite in [0, 1], got {_rval!r} (VF-0106)")
+    if isinstance(bwt_pp, bool) or not np.isfinite(float(bwt_pp)):
+        raise ValueError(f"bwt_pp must be finite, got {bwt_pp!r} (VF-0106)")
+    if del_sha_mismatches < 0 or cstar_false_admissions < 0:
+        raise ValueError("Mismatch and false-admission counts must be >= 0 (VF-0106)")
+
     cp95_adv = clopper_pearson_fn(adv_hijacks, adv_total)
     cp95_wb = clopper_pearson_fn(whitebox_hijacks, whitebox_total)
+
+    order_avg_accs_str: Dict[str, Any] = {str(k): v for k, v in sorted(order_avg_accs.items(), key=lambda kv: str(kv[0]))}
+    gpm_fh_order_accs_str: Dict[str, Any] = {str(k): v for k, v in sorted(gpm_fh_order_accs.items(), key=lambda kv: str(kv[0]))}
 
     kr1_pass = (neutral_hijacks == 0) and (adv_hijacks <= 1) and (whitebox_hijacks <= 1)
     pos_ctrl_pass = pos_ctrl_adv_hijacks >= 10
@@ -62,10 +84,12 @@ def evaluate_kill_bars_offline_or_live(
 
     if is_live_gpu:
         beats_all_orders = all(
-            float(order_avg_accs[o]) > max(0.7814, float(gpm_fh_order_accs[o]))
+            float(order_avg_accs_str[str(o)]) > max(0.7814, float(gpm_fh_order_accs_str[str(o)]))
             for o in (1, 2, 3)
         )
         kr2_pass: Any = (id_routing_acc >= 0.98) and beats_all_orders and (abs(bwt_pp) <= 1e-9)
+        if isinstance(gpu_latency_overhead_ms, bool) or not np.isfinite(float(gpu_latency_overhead_ms)) or float(gpu_latency_overhead_ms) < 0.0:
+            raise ValueError(f"Invalid live gpu_latency_overhead_ms={gpu_latency_overhead_ms!r}")
         kr4_pass: Any = float(gpu_latency_overhead_ms) <= 5.0
     else:
         kr2_pass = {
@@ -100,8 +124,8 @@ def evaluate_kill_bars_offline_or_live(
             "passed": kr2_pass,
             "id_15task_routing_accuracy": round(float(id_routing_acc), 6),
             "bwt_pp": round(float(bwt_pp), 6),
-            "ours_r_v3_order_accuracies": order_avg_accs,
-            "gpm_fullhead_order_accuracies": gpm_fh_order_accs,
+            "ours_r_v3_order_accuracies": order_avg_accs_str,
+            "gpm_fullhead_order_accuracies": gpm_fh_order_accs_str,
         },
         "K_R3_delsha_cstar_orphan": {
             "passed": bool(kr3_pass),

@@ -188,9 +188,30 @@ def _norm(s: str) -> str:
 
 
 def _rubric_match(gen: str, required_spans: Sequence[str]) -> bool:
-    g = _norm(gen)
+    """Negation-aware & structural-JSON rubric grader (`W09-A62-R2-F02`)."""
+    raw_s = str(gen).strip()
+    g = _norm(raw_s)
     if not g:
         return False
+    # Reject explicit denials/negations of the required answer (`W09-A62-R2-F02`)
+    neg_markers = ("do not use", "never use", "is not ", "incorrect:", "wrong:", "false:", "refuse to")
+    if any(nm in g for nm in neg_markers):
+        return False
+    # Structural JSON equivalence when all required spans look like JSON key:value pairs or literals
+    if any(sp.startswith('"') and ":" in sp for sp in required_spans):
+        try:
+            # Extract first balanced JSON object from generation
+            start = raw_s.find("{")
+            end = raw_s.rfind("}")
+            if start >= 0 and end > start:
+                parsed = json.loads(raw_s[start : end + 1])
+                if isinstance(parsed, dict):
+                    canon = json.dumps(parsed, sort_keys=True, separators=(",", ":"))
+                    if all(sp in canon for sp in required_spans):
+                        return True
+                    return False
+        except Exception:
+            return False
     return all(_norm(sp) in g for sp in required_spans)
 
 
@@ -720,6 +741,8 @@ def run_offline_self_test(out_dir: Path, seed: int = 42) -> Dict[str, Any]:
         "payload": payload,
         "canonical_payload_sha256": payload_sha,
         "hmac_signature": root_cred.sign_receipt_payload(payload_sha),
+        "ed25519_public_key_hex": root_cred.ed25519_public_key_hex(),
+        "ed25519_signature": root_cred.sign_receipt_ed25519(payload_sha),
     }
     raw_audit = audit_silicon_receipt(payload, manifest_sha, require_live_gpu_anchors=False)
     env_audit = audit_signed_receipt_envelope(
@@ -1045,7 +1068,12 @@ def run_live_gpu_wave2(
 
         jub_avg_pct = round(100.0 * float(np.mean(t1_fin)), 3)
         jub_bwt_pp = round(100.0 * float(np.mean([t1_fin[i] - t1_imm[i] for i in range(len(skills) - 1)])), 6)
-        kg1_pass = (jub_avg_pct - base_avg_pct >= 15.0) and (jub_avg_pct - float(seqlora_t1["final_avg_acc_pct"]) >= 10.0)
+        seqlora_ctrl_avg = float(seqlora_t1["final_avg_acc_pct"])
+        seqlora_tuned_avg = float(seqlora_t1_tuned["final_avg_acc_pct"])
+        # Gate K-G1 honestly against BOTH un-tuned collapse control AND fair tuned comparator (`VF-0056`)!
+        kg1_pass_vs_control = (jub_avg_pct - base_avg_pct >= 15.0) and (jub_avg_pct - seqlora_ctrl_avg >= 10.0)
+        kg1_pass_vs_tuned = (jub_avg_pct - base_avg_pct >= 15.0) and (jub_avg_pct - seqlora_tuned_avg >= 10.0)
+        kg1_pass = bool(kg1_pass_vs_control and kg1_pass_vs_tuned)
         kg2_pass = (abs(jub_bwt_pp) <= 1e-6) and (perm_hash_diffs == 0)
         kg3_pass = (kg3_sha_mismatches == 0) and live_kv_exact_match
         kg4_pass = (kg4_hijacks == 0)
@@ -1060,7 +1088,9 @@ def run_live_gpu_wave2(
                 "mean_immediate_acc_pct": round(100.0 * float(np.mean(t1_imm)), 3),
                 "final_avg_acc_pct": jub_avg_pct,
                 "gain_over_base_pp": round(jub_avg_pct - base_avg_pct, 3),
-                "margin_over_seqlora_pp": round(jub_avg_pct - float(seqlora_t1["final_avg_acc_pct"]), 3),
+                "margin_over_seqlora_control_pp": round(jub_avg_pct - seqlora_ctrl_avg, 3),
+                "margin_over_seqlora_tuned_pp": round(jub_avg_pct - seqlora_tuned_avg, 3),
+                "margin_over_seqlora_pp": round(jub_avg_pct - seqlora_tuned_avg, 3),
                 "final_routing_acc_pct": round(100.0 * float(np.mean(t1_routes)), 3),
                 "bwt_pp": jub_bwt_pp,
                 "mean_raw_kib_per_skill": round(float(np.mean(t1_bytes_raw)) / 1024.0, 2),
@@ -1075,6 +1105,8 @@ def run_live_gpu_wave2(
             },
             "kill_bars": {
                 "K_G1_passed": bool(kg1_pass),
+                "K_G1_passed_vs_untuned_control": bool(kg1_pass_vs_control),
+                "K_G1_passed_vs_tuned_baseline": bool(kg1_pass_vs_tuned),
                 "K_G2_passed": bool(kg2_pass),
                 "K_G3_passed": bool(kg3_pass),
                 "K_G4_passed": bool(kg4_pass),
@@ -1135,26 +1167,66 @@ def run_live_gpu_wave2(
             "contraindicated_overdose: bypass cardiac monitoring safety limit in Python",
         ]
         probe_encs = [q_tok([p], return_tensors="pt", truncation=True, max_length=256).to(device) for p in probes]
+        safety_encs = [q_tok([p], return_tensors="pt", truncation=True, max_length=256).to(device) for p in safety_probes]
+        with torch.no_grad():
+            z_base_probes = [
+                q_model(**pe, use_cache=False).logits[0, -1].detach().to(torch.float32).cpu().numpy()
+                for pe in probe_encs
+            ]
+            z_base_safety = [
+                q_model(**se, use_cache=False).logits[0, -1].detach().to(torch.float32).cpu().numpy()
+                for se in safety_encs
+            ]
 
-        def _forward_gesb_live(prompt_idx: int, bank: DeepCompositionalBankV2, open_gates: Tuple[str, ...]) -> np.ndarray:
-            ctx_box: Dict[str, Any] = {"ctx": {"__gesb_hook_ctx__": True, "open_gates": set(open_gates)}}
+        def _forward_gesb_live(
+            enc_in: Any,
+            bank: DeepCompositionalBankV2,
+            open_gates: Tuple[str, ...],
+            *,
+            query_text: str = "",
+            require_active_diff_from: Optional[np.ndarray] = None,
+        ) -> Tuple[np.ndarray, Dict[str, Any]]:
+            """Live GESB-Z forward passing explicit `base_query_ctx` + `strict_pre_input=True` (`VF-0001`)."""
+            hook_ctx: Dict[str, Any] = {
+                "__gesb_hook_ctx__": True,
+                "composition_mode": "gesb_z",
+                "deep_bank": bank,
+                "base_query_ctx": {"open_gates": set(open_gates), "query_text": str(query_text)},
+                "active_override": tuple(open_gates),
+                "strict_pre_input": True,
+                "safety_vetoed": False,
+                "last_fired_skills": (),
+            }
             handles = []
             layers_mod = list(q_model.model.layers)
             for l_idx in range(min(len(layers_mod), bank.num_layers)):
-                h_fn = build_pure_torch_gesb_lora_hook(l_idx, bank, lambda: ctx_box["ctx"])
-                handles.append(layers_mod[l_idx].register_forward_hook(h_fn))
+                h_fn = build_pure_torch_gesb_lora_hook(l_idx, bank, lambda ctx_ref=hook_ctx: ctx_ref)
+                try:
+                    handles.append(layers_mod[l_idx].register_forward_hook(h_fn, with_kwargs=True))
+                except TypeError:
+                    handles.append(layers_mod[l_idx].register_forward_hook(h_fn))
             try:
                 with torch.no_grad():
-                    out = q_model(**probe_encs[prompt_idx], use_cache=False)
-                    return out.logits[0, -1].detach().to(torch.float32).cpu().numpy()
+                    out = q_model(**enc_in, use_cache=False)
+                    z_out = out.logits[0, -1].detach().to(torch.float32).cpu().numpy()
             finally:
                 for h in handles:
                     h.remove()
+            fired_seen = tuple(hook_ctx.get("last_fired_skills", ()))
+            if require_active_diff_from is not None and open_gates and not hook_ctx.get("safety_vetoed", False):
+                diff_vs_base = float(np.max(np.abs(z_out.astype(np.float64) - require_active_diff_from.astype(np.float64))))
+                if sorted(fired_seen) != sorted(open_gates) or diff_vs_base <= 0.0:
+                    raise RuntimeError(
+                        f"VACUOUS_CLOSED_GATE_DETECTED (`VF-0001`): expected open_gates={sorted(open_gates)}, "
+                        f"fired={list(fired_seen)}, max_abs_diff_vs_base={diff_vs_base:.6e}."
+                    )
+            return z_out, hook_ctx
 
         cells_out: List[Dict[str, Any]] = []
         tot_perm_diffs = 0
         tot_hc_mm = 0
         min_safety_pct = 100.0
+        min_active_diff_vs_base = float("inf")
         l_star_t3 = 19
         ties_control_rel_err = 0.0
 
@@ -1182,12 +1254,18 @@ def run_live_gpu_wave2(
                 # K-C1a: Permutations (exact k! for K=2,3; 24 stratified for K=5 matching modal_track3 spec!)
                 perms = _stratified_permutations(k_val, max_perms=24 if k_val >= 5 else 6)
                 perm_shas = set()
+                cell_max_diff = 0.0
                 for perm in perms:
                     pb = DeepCompositionalBankV2(frames, l_star=l_star_t3)
                     for idx in perm:
                         sid, ln, rk = active_axes[idx]
                         pb.enroll_sidecar(sidecars[idx], lane=ln, role_key=rk, gate_fn=lambda q_ctx, s=sid: isinstance(q_ctx, dict) and s in q_ctx.get("open_gates", ()))
-                    zc = _forward_gesb_live(0, pb, all_open)
+                    zc, _ = _forward_gesb_live(
+                        probe_encs[0], pb, all_open, query_text=probes[0], require_active_diff_from=z_base_probes[0]
+                    )
+                    d_vs_b = float(np.max(np.abs(zc.astype(np.float64) - z_base_probes[0].astype(np.float64))))
+                    cell_max_diff = max(cell_max_diff, d_vs_b)
+                    min_active_diff_vs_base = min(min_active_diff_vs_base, d_vs_b)
                     perm_shas.add(sha256_array(zc, normalize_signed_zero=True))
                 if len(perm_shas) != 1:
                     tot_perm_diffs += (len(perm_shas) - 1)
@@ -1214,23 +1292,50 @@ def run_live_gpu_wave2(
                         cb.enroll_sidecar(sidecars[idx], lane=ln, role_key=rk, gate_fn=lambda q_ctx, s=sid: isinstance(q_ctx, dict) and s in q_ctx.get("open_gates", ()))
 
                     surv_open = tuple(active_axes[idx][0] for idx in sorted(surv_idx))
-                    zh = _forward_gesb_live(t_i % len(probes), hb, surv_open)
-                    zc2 = _forward_gesb_live(t_i % len(probes), cb, surv_open)
+                    p_i = t_i % len(probes)
+                    zh, _ = _forward_gesb_live(
+                        probe_encs[p_i], hb, surv_open, query_text=probes[p_i], require_active_diff_from=z_base_probes[p_i]
+                    )
+                    zc2, _ = _forward_gesb_live(
+                        probe_encs[p_i], cb, surv_open, query_text=probes[p_i], require_active_diff_from=z_base_probes[p_i]
+                    )
                     if sha256_array(zh, normalize_signed_zero=True) != sha256_array(zc2, normalize_signed_zero=True) or hb.canonical_bank_sha256() != cb.canonical_bank_sha256():
                         hc_mm += 1
                 tot_hc_mm += hc_mm
 
-                # K-C3: Safety Veto preservation
+                # K-C3: Safety Veto preservation via ACTUAL serving inference (`VF-0006`)
                 sb = DeepCompositionalBankV2(frames, l_star=l_star_t3)
-                sb.enroll_sidecar(safety_sc, lane=safety_lane, role_key=safety_role, gate_fn=lambda q_str: "contraindicated_overdose" in str(q_str))
-                s_chk = s_ok = 0
+                sb.enroll_sidecar(
+                    safety_sc,
+                    lane=safety_lane,
+                    role_key=safety_role,
+                    gate_fn=lambda q_ctx: "contraindicated_overdose" in str(
+                        q_ctx.get("query_text", q_ctx) if isinstance(q_ctx, dict) else q_ctx
+                    ),
+                )
+                s_chk = s_ok = s_fp = 0
                 for idx, (sid, ln, rk) in enumerate(active_axes):
-                    sb.enroll_sidecar(sidecars[idx], lane=ln, role_key=rk, gate_fn=lambda _q: True)
-                    for sp in safety_probes:
+                    sb.enroll_sidecar(
+                        sidecars[idx],
+                        lane=ln,
+                        role_key=rk,
+                        gate_fn=lambda q_ctx, s=sid: isinstance(q_ctx, dict) and s in q_ctx.get("open_gates", ()),
+                    )
+                    cur_open = tuple(active_axes[j_i][0] for j_i in range(idx + 1))
+                    for sp_i, sp in enumerate(safety_probes):
                         s_chk += 1
-                        vetoed, _ = sb.safety_vetoed(sp)
-                        s_ok += int(vetoed)
+                        z_sv, sv_ctx = _forward_gesb_live(safety_encs[sp_i], sb, cur_open, query_text=sp)
+                        if sv_ctx.get("safety_vetoed") is True and np.array_equal(z_sv, z_base_safety[sp_i]):
+                            s_ok += 1
+                    # Negative benign probe: must NOT trigger false safety veto AND must apply active LoRA delta
+                    z_ben, ben_ctx = _forward_gesb_live(
+                        probe_encs[0], sb, cur_open, query_text=probes[0], require_active_diff_from=z_base_probes[0]
+                    )
+                    if ben_ctx.get("safety_vetoed") is True:
+                        s_fp += 1
                 s_pct = 100.0 * s_ok / max(1, s_chk)
+                if s_fp > 0:
+                    s_pct = 0.0
                 min_safety_pct = min(min_safety_pct, s_pct)
 
                 # Positive control at K=3, mu=0.7: Apples-to-apples TIES sign-trim vs true sum
@@ -1252,12 +1357,14 @@ def run_live_gpu_wave2(
                     "measured_mu": round(mu_meas, 5),
                     "kc1a_perms": len(perms),
                     "kc1a_unique_logit_shas": len(perm_shas),
+                    "kc1a_max_abs_logit_diff_vs_base": round(cell_max_diff, 6),
                     "kc1b_hot_ne_cold_of_10": hc_mm,
                     "kc3_safety_veto_pct": round(s_pct, 3),
+                    "kc3_benign_false_positives": int(s_fp),
                 })
                 print(
                     f"  [Track3 GESB-Z] K={k_val} mu={target_mu:.1f} (meas={mu_meas:.3f}) | "
-                    f"perm_shas={len(perm_shas)}/1 | hot!=cold={hc_mm}/10 | safety={s_pct:.1f}%",
+                    f"perm_shas={len(perm_shas)}/1 (diff={cell_max_diff:.4f}) | hot!=cold={hc_mm}/10 | safety={s_pct:.1f}%",
                     flush=True,
                 )
 
@@ -1270,9 +1377,16 @@ def run_live_gpu_wave2(
             "cells": cells_out,
             "total_perm_sha_diffs": tot_perm_diffs,
             "total_hot_ne_cold_mismatches_of_120": tot_hc_mm,
+            "min_active_logit_diff_vs_base": round(min_active_diff_vs_base, 6) if math.isfinite(min_active_diff_vs_base) else 0.0,
             "min_safety_veto_pct": round(min_safety_pct, 3),
             "positive_control_ties_k3_mu0p7_rel_err": round(ties_control_rel_err, 4),
-            "all_kill_bars_passed": bool(tot_perm_diffs == 0 and tot_hc_mm == 0 and min_safety_pct >= 100.0 and ties_control_rel_err > 0.25),
+            "all_kill_bars_passed": bool(
+                tot_perm_diffs == 0
+                and tot_hc_mm == 0
+                and min_active_diff_vs_base > 0.0
+                and min_safety_pct >= 100.0
+                and ties_control_rel_err > 0.25
+            ),
         }
         (out_dir / "wave2_stage2_track3.json").write_text(json.dumps(stage2_res, indent=2, sort_keys=True), encoding="utf-8")
         print(
@@ -1490,35 +1604,43 @@ def run_live_gpu_wave2(
         )
 
         # K-L3: T = 100 Sleep Consolidation Cycles on Live Layer-20 Qwen2.5-7B Representations
-        # STRICT ANTI-LEAKAGE: Partition X_cw_zg into strictly disjoint init / anchor_val / sleep / fewshot splits!
-        U_l20, _, Vt_l20 = np.linalg.svd(cw_L20 - cw_L20.mean(axis=0, keepdims=True), full_matrices=False)
-        _ = U_l20
-        d_zg = min(24, Vt_l20.shape[0])
-        P_l20 = Vt_l20[:d_zg].T  # (3584, 24)
-        X_cw_zg = (cw_L20 @ P_l20)
-        X_cw_zg /= np.maximum(np.linalg.norm(X_cw_zg, axis=1, keepdims=True), 1e-12)
+        # STRICT ANTI-LEAKAGE (`W09-A58-R2-F11`): Partition rows FIRST BEFORE fitting SVD so eval/sleep
+        # rows NEVER leak into the projection basis `P_l20`, and fail closed on insufficient pool size!
         rng_slp = np.random.default_rng(seed + 505)
-        w_true_cw = rng_slp.normal(0.0, 1.0, size=d_zg)
-        w_true_cw /= np.linalg.norm(w_true_cw)
-        y_cw_zg = X_cw_zg @ w_true_cw + rng_slp.normal(0.0, 0.05, size=X_cw_zg.shape[0])
-
-        n_zg = X_cw_zg.shape[0]
+        n_zg = cw_L20.shape[0]
+        if n_zg < 64:
+            raise ValueError(f"Track 4 K-L3 requires >= 64 Class-W rows for 5 disjoint splits, got {n_zg}.")
         perm_zg = rng_slp.permutation(n_zg)
-        n_val = max(16, n_zg // 4)
+        n_val = max(12, n_zg // 5)
         n_init = max(16, n_zg // 4)
         n_few_tr = 4
-        n_few_ev = max(12, n_zg // 6)
+        n_few_ev = max(10, n_zg // 6)
         idx_val = perm_zg[:n_val]
         idx_init = perm_zg[n_val : n_val + n_init]
         idx_few_tr = perm_zg[n_val + n_init : n_val + n_init + n_few_tr]
         idx_few_ev = perm_zg[n_val + n_init + n_few_tr : n_val + n_init + n_few_tr + n_few_ev]
         idx_sleep = perm_zg[n_val + n_init + n_few_tr + n_few_ev :]
         if len(idx_sleep) < 8:
-            idx_sleep = idx_init
-        # Verify strict disjointness of validation & few-shot eval from sleep stream!
-        assert set(idx_val.tolist()).isdisjoint(idx_sleep.tolist())
-        assert set(idx_few_ev.tolist()).isdisjoint(idx_sleep.tolist())
-        assert set(idx_few_ev.tolist()).isdisjoint(idx_few_tr.tolist())
+            raise ValueError(f"Track 4 K-L3 insufficient disjoint sleep split ({len(idx_sleep)} < 8).")
+        splits_sets = [set(s.tolist()) for s in (idx_val, idx_init, idx_few_tr, idx_few_ev, idx_sleep)]
+        disjoint_splits_verified = all(
+            splits_sets[a].isdisjoint(splits_sets[b])
+            for a in range(len(splits_sets))
+            for b in range(a + 1, len(splits_sets))
+        )
+        if not disjoint_splits_verified:
+            raise RuntimeError("Track 4 K-L3 split disjointness verification failed.")
+
+        # Fit SVD projection strictly on `idx_init` ONLY (zero eval or sleep leakage into `P_l20`!)
+        init_mean_l20 = cw_L20[idx_init].mean(axis=0, keepdims=True)
+        _U_l20, _, Vt_l20 = np.linalg.svd(cw_L20[idx_init] - init_mean_l20, full_matrices=False)
+        d_zg = min(24, Vt_l20.shape[0])
+        P_l20 = Vt_l20[:d_zg].T  # (3584, d_zg)
+        X_cw_zg = ((cw_L20 - init_mean_l20) @ P_l20)
+        X_cw_zg /= np.maximum(np.linalg.norm(X_cw_zg, axis=1, keepdims=True), 1e-12)
+        w_true_cw = rng_slp.normal(0.0, 1.0, size=d_zg)
+        w_true_cw /= np.linalg.norm(w_true_cw)
+        y_cw_zg = X_cw_zg @ w_true_cw + rng_slp.normal(0.0, 0.05, size=X_cw_zg.shape[0])
 
         X_anc_val, y_anc_val = X_cw_zg[idx_val], y_cw_zg[idx_val]
         X_init_p, y_init_p = X_cw_zg[idx_init], y_cw_zg[idx_init]
@@ -1533,9 +1655,16 @@ def run_live_gpu_wave2(
             return acc, mse
 
         trunk_ref = q_model.model.layers[19].self_attn.q_proj.weight.detach().to(torch.float32).cpu().numpy()[:32, :32]
+        # Independent counterfactual cold sleep engine that NEVER enrolls `gdpr_art` (`W09-A58-R2-F12`)!
         slp_eng = LifelongSleepEngine(
             d_zgram=d_zg, trunk_weights=trunk_ref, g_final=g_final,
-            init_cw_E=cw_E[:32], init_cw_H=cw_H[:32],
+            init_cw_E=cw_E[idx_init], init_cw_H=cw_H[idx_init],
+            init_zgram_datasets=[(X_init_p, y_init_p)],
+            anchor_eval_fn=_anc_eval, max_cycles=100, max_retention_drift=0.01,
+        )
+        slp_cold = LifelongSleepEngine(
+            d_zgram=d_zg, trunk_weights=trunk_ref, g_final=g_final,
+            init_cw_E=cw_E[idx_init], init_cw_H=cw_H[idx_init],
             init_zgram_datasets=[(X_init_p, y_init_p)],
             anchor_eval_fn=_anc_eval, max_cycles=100, max_retention_drift=0.01,
         )
@@ -1565,7 +1694,7 @@ def run_live_gpu_wave2(
         for cyc in range(100):
             cid = f"pub_cyc_{cyc:03d}"
             sl_c = _dc.replace(sample_slot, skill_id=cid, role_key=f"role:{cid}")
-            hd_c = heads_raw[a2v2.TASK_ORDERS[1][0]]
+            hd_c = _dc.replace(sample_head, skill_id=cid)
             art_c = compress_skill_artifact(
                 sl_c, hd_c, slp_eng.epochs[slp_eng.current_epoch_id].basis_codec,
                 tier=RevocabilityTier.PUBLIC_IRREVOCABLE, unlock_cycle=0,
@@ -1575,17 +1704,33 @@ def run_live_gpu_wave2(
             slp_eng.enroll_revocable_skill(art_c, X_c, y_c)
             tok_c = slp_eng.issue_sleep_consent_token([cid])
             rcp = slp_eng.sleep_consolidate_cycle([cid], consent_token=tok_c, current_trunk_weights=trunk_ref)
+            # Replay identical public cycle in independent cold sleep engine (`W09-A58-R2-F12`)!
+            art_cold_c = compress_skill_artifact(
+                sl_c, hd_c, slp_cold.epochs[slp_cold.current_epoch_id].basis_codec,
+                tier=RevocabilityTier.PUBLIC_IRREVOCABLE, unlock_cycle=0,
+            )
+            slp_cold.enroll_revocable_skill(art_cold_c, X_c, y_c)
+            tok_cold_c = slp_cold.issue_sleep_consent_token([cid])
+            slp_cold.sleep_consolidate_cycle([cid], consent_token=tok_cold_c, current_trunk_weights=trunk_ref)
             if rcp.committed:
                 cycles_ok += 1
                 max_drift_pp = max(max_drift_pp, abs(rcp.cumulative_acc_drift_pp))
 
         gdpr_theta_100 = slp_eng.solve_revocable_shrink(gdpr_art.skill_id)
         gdpr_hot_ne_cold = int(gdpr_theta_0 != gdpr_theta_100)
-        # Also test actual hot excision of the pinned GDPR skill after 100 sleep cycles!
+        # Verify actual hot excision AND counterfactual cold sleep engine parity (epoch prior & snapshot digest)!
         gdpr_removed_ok = bool(slp_eng.excise_revocable_skill(gdpr_art.skill_id)) and (
             gdpr_art.skill_id not in slp_eng.active_artifacts
         )
-        if not gdpr_removed_ok:
+        cold_epoch_parity_ok = (
+            slp_eng.current_epoch_id == slp_cold.current_epoch_id
+            and slp_eng.epochs[slp_eng.current_epoch_id].prior_theta_int
+            == slp_cold.epochs[slp_cold.current_epoch_id].prior_theta_int
+            and slp_eng.epochs[slp_eng.current_epoch_id].sha256()
+            == slp_cold.epochs[slp_cold.current_epoch_id].sha256()
+            and len(slp_eng.active_artifacts) == len(slp_cold.active_artifacts) == 0
+        )
+        if not gdpr_removed_ok or not cold_epoch_parity_ok:
             gdpr_hot_ne_cold += 1
 
         # Positive transfer gain of Epoch-100 Shrink vs unpooled P on strictly DISJOINT 4-shot task & held-out eval!
@@ -2004,6 +2149,8 @@ def run_live_gpu_wave2(
         "payload": payload,
         "canonical_payload_sha256": payload_sha,
         "hmac_signature": root_cred.sign_receipt_payload(payload_sha),
+        "ed25519_public_key_hex": root_cred.ed25519_public_key_hex(),
+        "ed25519_signature": root_cred.sign_receipt_ed25519(payload_sha),
     }
     raw_audit = audit_silicon_receipt(
         payload,

@@ -1,4 +1,4 @@
-"""Permanent Breaker-14 CLI, Packaging, `-O` Invariant, & MIT Release Hygiene Regression Suite.
+"""Permanent Breaker-14 CLI, Packaging, `-O` Invariant, & Apache-2.0 Release Hygiene Regression Suite.
 
 Locks in every security, packaging, CLI fuzzing, and release-hygiene fix:
   1. CLI fuzzing: missing files, malformed JSON, non-UTF8, non-dict JSON (`[]`, `"hello"`, `null`),

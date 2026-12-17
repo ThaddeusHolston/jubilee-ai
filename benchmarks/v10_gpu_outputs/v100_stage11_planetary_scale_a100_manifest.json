@@ -1,0 +1,16 @@
+{
+  "schema": "jubilee_v100_stage11_manifest_v1",
+  "version": "10.0.0",
+  "engine_source_tree_sha256": "f04c9432b69832edf8b30206a6d96f82b2ec9e4c3069079de13b9ac2e0749dcf",
+  "models": {
+    "primary_7b": "Qwen/Qwen2.5-7B-Instruct",
+    "secondary_05b": "Qwen/Qwen2.5-0.5B"
+  },
+  "stage_keys": [
+    "stage11a_precision_banded_accrual_and_toeplitz",
+    "stage11b_byzantine_private_revocable_sv_pooling",
+    "stage11c_omitted_sibling_store_and_covering_router",
+    "stage11d_fractional_cover_firewall_and_port_transport",
+    "stage11e_compilation_feasibility_and_two_world_audit"
+  ]
+}

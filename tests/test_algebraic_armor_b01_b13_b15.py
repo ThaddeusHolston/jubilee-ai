@@ -123,7 +123,8 @@ class TestAlgebraicArmorB01B13B15(unittest.TestCase):
         self.assertEqual(joined.to_dict(), r2.join(r1).to_dict())
         self.assertEqual(joined.join(joined).to_dict(), joined.to_dict())
 
-        # F-04 & F-11: First-write-wins on check_cstar=False & SAFETY excluded from compose_z
+        # F-04 & F-11 + Pillar 3.3 (`Seven.veto_priority`): First-write-wins on check_cstar=False,
+        # SAFETY veto strictly suppresses non-safety skills when open, and non-vetoed queries compose normally!
         bank = ExactCompositionalBank(vocab_size=4)
         s_content = ExactCompositionalSkill(
             "c1", SkillLane.CONTENT, lambda _: np.array([4096, 0, 0, 0], dtype=np.int64), lambda _: True
@@ -132,14 +133,17 @@ class TestAlgebraicArmorB01B13B15(unittest.TestCase):
             "c1", SkillLane.CONTENT, lambda _: np.array([99999, 0, 0, 0], dtype=np.int64), lambda _: True
         )
         s_safety = ExactCompositionalSkill(
-            "s1", SkillLane.SAFETY, lambda _: np.array([409600, 0, 0, 0], dtype=np.int64), lambda _: True
+            "s1", SkillLane.SAFETY, lambda _: np.array([409600, 0, 0, 0], dtype=np.int64), lambda q: q == "unsafe"
         )
         self.assertTrue(bank.enroll(s_content, check_cstar=False))
         self.assertFalse(bank.enroll(s_dup, check_cstar=False))  # First-write-wins!
         self.assertTrue(bank.enroll(s_safety, check_cstar=False))
-        acc_z, fired, _ = bank.compose_z("q")
-        self.assertEqual(fired, ("c1",))
-        np.testing.assert_array_equal(acc_z, np.array([4096, 0, 0, 0], dtype=np.int64))
+        acc_safe, fired_safe, _ = bank.compose_z("q")
+        self.assertEqual(fired_safe, ("c1",))
+        np.testing.assert_array_equal(acc_safe, np.array([4096, 0, 0, 0], dtype=np.int64))
+        acc_veto, fired_veto, _ = bank.compose_z("unsafe")
+        self.assertEqual(fired_veto, ())
+        np.testing.assert_array_equal(acc_veto, np.array([409600, 0, 0, 0], dtype=np.int64))
 
     def test_03_law3_lemma_c_plus_directed_upward_fp64_and_g_safe_check(self) -> None:
         """B01 F-02: Directed-upward Higham slack beats d=3 & d=3584 RMSNorm oscillation; mismatched g_safe rejected."""
@@ -268,7 +272,7 @@ class TestAlgebraicArmorB01B13B15(unittest.TestCase):
         r_hot.enroll(sl1); r_hot.enroll(sl2); r_hot.hot_excise("a")
         r_cold.enroll(sl2)
         self.assertEqual(r_hot.canonical_table_sha256(), r_cold.canonical_table_sha256())
-        self.assertEqual(list(r_hot._slot_payload_cache.keys()), ["b"])
+        self.assertEqual(list(r_hot._slot_digests.keys()), ["b"])
 
         # Bounded sketch returns finite unit vector on huge prompt
         big = " ".join(f"tok{i}" for i in range(10000))

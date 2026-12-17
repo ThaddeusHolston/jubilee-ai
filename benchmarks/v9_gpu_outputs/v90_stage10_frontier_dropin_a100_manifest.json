@@ -1,0 +1,16 @@
+{
+  "schema": "jubilee_v90_stage10_manifest_v1",
+  "version": "9.0.0",
+  "engine_source_tree_sha256": "ccee594f57470551afa3171cf99c2980026cb4d3f24dd5c83dcbabce629d11f2",
+  "models": {
+    "primary_7b": "Qwen/Qwen2.5-7B-Instruct",
+    "secondary_05b": "Qwen/Qwen2.5-0.5B"
+  },
+  "stage_keys": [
+    "stage10a_serving_cuda_graph_and_fp8_kv",
+    "stage10b_fp8_single_int64_rne_and_mxfp4",
+    "stage10c_moe_mla_rope_and_spec_decode",
+    "stage10d_woodbury_cot_grammar_and_migration",
+    "stage10e_k100k_scale_and_closed_api"
+  ]
+}

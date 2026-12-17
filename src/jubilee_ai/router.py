@@ -21,15 +21,20 @@ from __future__ import annotations
 from collections import Counter
 import hashlib
 import heapq
+import json
 import math
 import re
+import threading
 import unicodedata
 from dataclasses import dataclass, field, replace
 from enum import Enum
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+from fractions import Fraction
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
 
+from ._guards import require_strict_int as _require_strict_int
+from ._projection import freeze_ndarray_immutable as _freeze_ndarray_immutable
 from .audit_ledger import (
     CStarTwoPhaseSemilattice,
     canonical_json_bytes,
@@ -115,6 +120,8 @@ class RouterConfig:
     weight_llr_h_mid: float = 0.28
     conformal_llr_slack: float = 0.035
     classw_null_quantile: float = 0.985
+    use_whitened_ppca: bool = True
+    rank_mode: str = "logdet_free"
 
     # v3 Content-vs-Wrapper & Centered-Tangent Mahalanobis guards
     enable_wrapper_consistency: bool = True
@@ -144,7 +151,7 @@ class RouterConfig:
     pq_probe_l2: int = 3
     pq_probe_l3: int = 3
     pq_stage1_dim: int = 64
-    pq_exact_small_k: int = 64
+    pq_exact_small_k: int = 16384
 
     @classmethod
     def high_accuracy_v3(cls, **overrides: Any) -> "RouterConfig":
@@ -169,10 +176,26 @@ class RouterConfig:
 
 
 def _l2_normalize_rows(x: np.ndarray) -> np.ndarray:
+    """Overflow/underflow-safe row-wise L2 normalization (`W02-A09-R2-F04`).
+
+    Rescales each finite nonzero row by its infinity norm before squaring so `1e200` never
+    overflows to `inf` and `1e-200` never underflows to `0.0`!
+    """
     x64 = np.asarray(x, dtype=np.float64)
     if x64.ndim == 1:
         x64 = x64[None, :]
-    return x64 / np.maximum(np.linalg.norm(x64, axis=1, keepdims=True), 1e-12)
+    if x64.shape[0] == 0 or x64.shape[1] == 0:
+        return x64.copy()
+    row_max = np.max(np.abs(x64), axis=1, keepdims=True)
+    finite_pos = np.isfinite(row_max) & (row_max > 0.0)
+    safe_scale = np.where(finite_pos, row_max, 1.0)
+    scaled = np.where(finite_pos, x64 / safe_scale, x64)
+    norms = np.linalg.norm(scaled, axis=1, keepdims=True)
+    # Preserve non-finite rows as NaN/Inf so downstream fail-closed SAFETY checks trigger cleanly
+    with np.errstate(over="ignore", invalid="ignore"):
+        raw_norms = np.linalg.norm(x64, axis=1, keepdims=True)
+        out = np.where(finite_pos, scaled / np.maximum(norms, 1e-12), x64 / np.maximum(raw_norms, 1e-12))
+    return out
 
 
 def _fp16_unit_rows(x_unit: np.ndarray) -> np.ndarray:
@@ -305,24 +328,166 @@ def _logsumexp_rows(mat: np.ndarray) -> np.ndarray:
     return (m[..., 0] + np.log(np.maximum(np.sum(np.exp(x - m), axis=-1), 1e-300))).astype(np.float64)
 
 
+def _round_bound_float(val: float, digits: int = 10) -> float:
+    """Round finite conformal bounds while preserving `±inf` insufficient-calibration sentinels (`B03-09`)."""
+    v = float(val)
+    return float(round(v, digits)) if math.isfinite(v) else v
+
+
+def _round_or_sentinel(val: float, digits: int = 10) -> Any:
+    """Serialize finite conformal bounds as rounded float and `±inf` sentinels as canonical JSON strings (`B03-09`)."""
+    v = float(val)
+    if math.isfinite(v):
+        return round(v, digits)
+    if math.isinf(v):
+        return "+inf" if v > 0.0 else "-inf"
+    raise ValueError(f"NaN conformal bound forbidden in canonical payload: {val!r}")
+
+
 def _conformal_lower_quantile(vals: np.ndarray, alpha: float) -> float:
-    """Finite-sample lower conformal order statistic at miscoverage `alpha`."""
+    """Exact finite-sample lower conformal order statistic at miscoverage `alpha` (`B03-09`).
+
+    Computes `r = floor((n + 1) * alpha)` in exact rational arithmetic. When `r < 1`
+    (sample size `n` too small for finite-sample coverage), returns `-inf` rather than
+    silently clamping inward to `min(vals)`.
+    """
     v = np.sort(np.asarray(vals, dtype=np.float64).ravel())
     n = int(v.size)
     if n == 0:
-        return 0.0
-    rank = max(0, min(n - 1, int(math.floor((n + 1) * max(0.0, float(alpha)))) - 1))
-    return float(v[rank])
+        return float("-inf")
+    a = max(0.0, float(alpha))
+    if not math.isfinite(a):
+        return float("-inf")
+    q = Fraction(n + 1) * Fraction(str(a))
+    rank = q.numerator // q.denominator  # exact floor((n + 1) * alpha)
+    if rank < 1:
+        return float("-inf")
+    if rank > n:
+        return float(v[n - 1])
+    return float(v[rank - 1])
 
 
 def _conformal_upper_quantile(vals: np.ndarray, alpha: float) -> float:
-    """Finite-sample upper conformal order statistic at upper tail `alpha`."""
+    """Exact finite-sample upper conformal order statistic at upper tail `alpha` (`B03-09`).
+
+    Computes `k = ceil((n + 1) * (1 - alpha))` in exact rational arithmetic. When `k > n`
+    (sample size `n` too small for finite-sample coverage), returns `+inf` rather than
+    silently clamping inward to `max(vals)`.
+    """
     v = np.sort(np.asarray(vals, dtype=np.float64).ravel())
     n = int(v.size)
     if n == 0:
-        return 0.0
-    idx = min(n - 1, max(0, int(math.ceil((n + 1) * (1.0 - max(0.0, float(alpha))))) - 1))
-    return float(v[idx])
+        return float("inf")
+    a = max(0.0, float(alpha))
+    if not math.isfinite(a):
+        return float("inf")
+    q = Fraction(n + 1) * (Fraction(1) - Fraction(str(a)))
+    if q <= 0:
+        return float(v[0])
+    idx_1 = (q.numerator + q.denominator - 1) // q.denominator  # exact ceil((n + 1) * (1 - alpha))
+    if idx_1 > n:
+        return float("inf")
+    return float(v[max(1, idx_1) - 1])
+
+
+# Exact one-sided Student-t 98% critical values for small-n predictive calibration (df = 1..19)
+_STUDENT_T_98: Tuple[float, ...] = (
+    0.0, 15.895, 4.849, 3.482, 2.999, 2.757, 2.612, 2.517, 2.449, 2.398,
+    2.359, 2.328, 2.303, 2.282, 2.264, 2.249, 2.235, 2.224, 2.214, 2.205,
+)
+
+
+def _small_n_predictive_lower(vals: np.ndarray, alpha: float, *, max_extra_drop: float = 0.14) -> float:
+    """Finite-sample conformal lower bound (`n >= 20`) with Student-t predictive margin for `n < 20`.
+
+    Preserves unattainable `-inf` conformal sentinels (`B03-09`) instead of clamping inward.
+    """
+    v = np.asarray(vals, dtype=np.float64).ravel()
+    n = int(v.size)
+    if n == 0:
+        return float("-inf")
+    conf = _conformal_lower_quantile(v, alpha)
+    if n >= 20 or n < 3 or (not math.isfinite(conf)):
+        return conf
+    mean_v = float(np.mean(v))
+    std_v = float(np.std(v, ddof=1))
+    df = min(n - 1, len(_STUDENT_T_98) - 1)
+    t_crit = _STUDENT_T_98[df]
+    pred_lo = mean_v - t_crit * std_v * math.sqrt(1.0 + 1.0 / float(n))
+    return float(max(conf - float(max_extra_drop), min(conf, pred_lo)))
+
+
+def _small_n_predictive_upper(vals: np.ndarray, alpha: float) -> float:
+    """Finite-sample conformal upper bound (`n >= 20`) with Student-t predictive margin for `n < 20`.
+
+    Preserves unattainable `+inf` conformal sentinels (`B03-09`) instead of clamping inward.
+    """
+    v = np.asarray(vals, dtype=np.float64).ravel()
+    n = int(v.size)
+    if n == 0:
+        return float("inf")
+    conf = _conformal_upper_quantile(v, alpha)
+    if n >= 20 or n < 3 or (not math.isfinite(conf)):
+        return conf
+    mean_v = float(np.mean(v))
+    std_v = float(np.std(v, ddof=1))
+    df = min(n - 1, len(_STUDENT_T_98) - 1)
+    t_crit = _STUDENT_T_98[df]
+    pred_hi = mean_v + t_crit * std_v * math.sqrt(1.0 + 1.0 / float(n))
+    return float(max(conf, pred_hi))
+
+
+def _slot_gate_lower(
+    vals: np.ndarray,
+    alpha: float,
+    *,
+    small_n_relax: bool = False,
+    max_extra_drop: float = 0.14,
+) -> float:
+    """Multi-gate router slot lower threshold using exact conformal order statistic when attainable,
+    and falling back to the empirical sample minimum (not `-inf`) on few-shot slots where
+    `floor((n + 1) * alpha) < 1` so OOD and SAFETY gates never fail-open (`B03-09`).
+    """
+    v = np.sort(np.asarray(vals, dtype=np.float64).ravel())
+    n = int(v.size)
+    if n == 0:
+        return float("-inf")
+    conf = _conformal_lower_quantile(v, alpha)
+    base_val = conf if math.isfinite(conf) else float(v[0])
+    if small_n_relax and 3 <= n < 20:
+        mean_v = float(np.mean(v))
+        std_v = float(np.std(v, ddof=1))
+        df = min(n - 1, len(_STUDENT_T_98) - 1)
+        t_crit = _STUDENT_T_98[df]
+        pred_lo = mean_v - t_crit * std_v * math.sqrt(1.0 + 1.0 / float(n))
+        return float(max(base_val - float(max_extra_drop), min(base_val, pred_lo)))
+    return float(base_val)
+
+
+def _slot_gate_upper(
+    vals: np.ndarray,
+    alpha: float,
+    *,
+    small_n_relax: bool = False,
+) -> float:
+    """Multi-gate router slot upper cap using exact conformal order statistic when attainable,
+    and falling back to the empirical sample maximum (not `+inf`) on few-shot slots where
+    `ceil((n + 1) * (1 - alpha)) > n` so OOD distance/null caps stay finite (`B03-09`).
+    """
+    v = np.sort(np.asarray(vals, dtype=np.float64).ravel())
+    n = int(v.size)
+    if n == 0:
+        return float("inf")
+    conf = _conformal_upper_quantile(v, alpha)
+    base_val = conf if math.isfinite(conf) else float(v[-1])
+    if small_n_relax and 3 <= n < 20:
+        mean_v = float(np.mean(v))
+        std_v = float(np.std(v, ddof=1))
+        df = min(n - 1, len(_STUDENT_T_98) - 1)
+        t_crit = _STUDENT_T_98[df]
+        pred_hi = mean_v + t_crit * std_v * math.sqrt(1.0 + 1.0 / float(n))
+        return float(max(base_val, pred_hi))
+    return float(base_val)
 
 
 def build_immutable_orthonormal_basis(
@@ -415,13 +580,24 @@ class FrozenHViewProjector:
     g_safe: np.ndarray       # [d] fp64
     mu_cw_unw: np.ndarray    # [d] fp64
 
+    def __post_init__(self) -> None:
+        g_arr = np.asarray(self.g_safe, dtype=np.float64)
+        mu_arr = np.asarray(self.mu_cw_unw, dtype=np.float64)
+        if not (np.all(np.isfinite(g_arr)) and np.all(np.isfinite(mu_arr))):
+            raise ValueError("FrozenHViewProjector requires finite g_safe and mu_cw_unw.")
+        if np.any(g_arr == 0.0):
+            raise ValueError("FrozenHViewProjector requires non-zero g_safe.")
+        object.__setattr__(self, "g_safe", _freeze_ndarray_immutable(g_arr))
+        object.__setattr__(self, "mu_cw_unw", _freeze_ndarray_immutable(mu_arr))
+
     def project(self, H: np.ndarray) -> np.ndarray:
         arr = np.asarray(H, dtype=np.float64)
         squeeze = arr.ndim == 1
         if squeeze:
             arr = arr[None, :]
-        h_unw = arr / self.g_safe[None, :]
-        out = _l2_normalize_rows(h_unw - self.mu_cw_unw[None, :])
+        with np.errstate(over="ignore", invalid="ignore"):
+            h_unw = arr / self.g_safe[None, :]
+            out = _l2_normalize_rows(h_unw - self.mu_cw_unw[None, :])
         return out[0] if squeeze else out
 
     def sha256(self) -> str:
@@ -454,27 +630,64 @@ def fit_frozen_h_view_projector(
 class CenteredTangentPPCAModel:
     """Own-route or Class-W centered-tangent Ledoit-Wolf PPCA covariance & density model.
 
-    Decomposes centered residual `r = x_u - mu_raw` via sign-canonicalized orthonormal tangent
-    basis `U_orth` (`[k, d]`) with regularized principal variances `eig_reg` (`[k]`) and
-    orthogonal-complement floor variance `var_perp`:
-      - Dimension-normalized Mahalanobis squared distance:
-          `D^2(x_u) = (1 / d) * (sum_j (<u_j, r>^2 / eig_reg[j]) + ||r_perp||^2 / var_perp)`
-      - Dimension-normalized Gaussian log-density (up to `-0.5 * log(2*pi)`):
-          `ell(x_u) = -0.5 * (D^2(x_u) + logdet_norm)`
+    Pillar 2.1 hardened:
+      - Stores `mu_raw_fp16` and `u_orth_fp16` in genuine read-only `np.float16` (eliminating 4x
+        float64 RAM inflation) while scoring in float64 precision.
+      - Supports exact `O(k_W * d)` Class-W whitening `z = W^{-1/2}(x - mu_W)` via shared
+        read-only `whitening_ref` (`0` extra RAM per slot), enforcing `Sigma_t <= (1 - eta) * W`
+        without crushing task principal eigenvalues by `lambda_min(W)` (`SevenReal.strict_gain`).
     """
 
-    mu_raw_fp16: np.ndarray   # [d] fp64 roundtripped from fp16
-    u_orth_fp16: np.ndarray   # [k, d] sign-canonicalized orthonormal rows from fp16 + QR
+    mu_raw_fp16: np.ndarray   # [d] read-only fp16
+    u_orth_fp16: np.ndarray   # [k, d] read-only fp16 sign-canonicalized orthonormal rows
     eig_reg: np.ndarray       # [k] fp64
     var_perp: float
     logdet_norm: float
     dim: int
+    whitening_ref: Optional["CenteredTangentPPCAModel"] = None
+
+    def __post_init__(self) -> None:
+        mu_a = np.asarray(self.mu_raw_fp16)
+        u_a = np.asarray(self.u_orth_fp16)
+        eig_a = np.asarray(self.eig_reg, dtype=np.float64)
+        if not (np.all(np.isfinite(mu_a)) and np.all(np.isfinite(u_a)) and np.all(np.isfinite(eig_a))):
+            raise ValueError("CenteredTangentPPCAModel requires strictly finite mu/u_orth/eig_reg (`W02-A08-R2-F17`).")
+        if not (math.isfinite(float(self.var_perp)) and float(self.var_perp) > 0.0 and math.isfinite(float(self.logdet_norm))):
+            raise ValueError("CenteredTangentPPCAModel requires positive finite var_perp and finite logdet_norm.")
+        if np.any(eig_a <= 0.0):
+            raise ValueError("CenteredTangentPPCAModel requires strictly positive eig_reg.")
+        object.__setattr__(self, "mu_raw_fp16", _freeze_ndarray_immutable(mu_a))
+        object.__setattr__(self, "u_orth_fp16", _freeze_ndarray_immutable(u_a))
+        object.__setattr__(self, "eig_reg", _freeze_ndarray_immutable(eig_a))
+
+    def whiten_single(self, x_u: np.ndarray) -> np.ndarray:
+        """Exact `O(k * d)` whitening `z = Sigma^{-1/2} (x_u - mu)` against this PPCA covariance."""
+        mu = np.asarray(self.mu_raw_fp16, dtype=np.float64)
+        u = np.asarray(self.u_orth_fp16, dtype=np.float64)
+        r = np.asarray(x_u, dtype=np.float64) - mu
+        inv_s_perp = 1.0 / math.sqrt(max(float(self.var_perp), 1e-12))
+        inv_s_eig = 1.0 / np.sqrt(np.maximum(self.eig_reg, 1e-12))
+        proj = u @ r
+        return inv_s_perp * r + ((inv_s_eig - inv_s_perp) * proj) @ u
+
+    def whiten_batch(self, X_u: np.ndarray) -> np.ndarray:
+        """Exact batched `O(N * k * d)` whitening `Z = (X_u - mu) Sigma^{-1/2}`."""
+        mu = np.asarray(self.mu_raw_fp16, dtype=np.float64)
+        u = np.asarray(self.u_orth_fp16, dtype=np.float64)
+        r = np.asarray(X_u, dtype=np.float64) - mu[None, :]
+        inv_s_perp = 1.0 / math.sqrt(max(float(self.var_perp), 1e-12))
+        inv_s_eig = 1.0 / np.sqrt(np.maximum(self.eig_reg, 1e-12))
+        proj = r @ u.T
+        return inv_s_perp * r + (proj * (inv_s_eig - inv_s_perp)[None, :]) @ u
 
     def score_mahal_and_logp_single(self, x_u: np.ndarray) -> Tuple[float, float, float]:
         """Return `(mahal_norm_sq, perp_norm_sq, log_density_norm)` in O(k * d)."""
-        r = x_u - self.mu_raw_fp16
+        x_in = self.whitening_ref.whiten_single(x_u) if self.whitening_ref is not None else np.asarray(x_u, dtype=np.float64)
+        mu = np.asarray(self.mu_raw_fp16, dtype=np.float64)
+        u = np.asarray(self.u_orth_fp16, dtype=np.float64)
+        r = x_in - mu
         r_sq = float(np.dot(r, r))
-        u_proj = self.u_orth_fp16 @ r
+        u_proj = u @ r
         par_sq = float(np.dot(u_proj, u_proj))
         perp_sq = max(0.0, r_sq - par_sq)
         d_inv = 1.0 / float(max(self.dim, 1))
@@ -484,9 +697,12 @@ class CenteredTangentPPCAModel:
         return mahal, perp_term, log_p
 
     def score_mahal_and_logp_batch(self, X_u: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-        r = X_u - self.mu_raw_fp16[None, :]
+        X_in = self.whitening_ref.whiten_batch(X_u) if self.whitening_ref is not None else np.asarray(X_u, dtype=np.float64)
+        mu = np.asarray(self.mu_raw_fp16, dtype=np.float64)
+        u = np.asarray(self.u_orth_fp16, dtype=np.float64)
+        r = X_in - mu[None, :]
         r_sq = np.sum(r * r, axis=1)
-        u_proj = r @ self.u_orth_fp16.T
+        u_proj = r @ u.T
         par_sq = np.sum(u_proj * u_proj, axis=1)
         perp_sq = np.maximum(0.0, r_sq - par_sq)
         d_inv = 1.0 / float(max(self.dim, 1))
@@ -496,14 +712,25 @@ class CenteredTangentPPCAModel:
         return mahal, perp_term, log_p
 
     def canonical_payload(self) -> Dict[str, Any]:
-        return {
+        out: Dict[str, Any] = {
             "dim": self.dim,
-            "mu_raw_sha": sha256_array(self.mu_raw_fp16.astype(np.float16), normalize_signed_zero=True),
-            "u_orth_sha": sha256_array(self.u_orth_fp16.astype(np.float16), normalize_signed_zero=True),
+            "mu_raw_sha": sha256_array(np.asarray(self.mu_raw_fp16, dtype=np.float16), normalize_signed_zero=True),
+            "u_orth_sha": sha256_array(np.asarray(self.u_orth_fp16, dtype=np.float16), normalize_signed_zero=True),
             "eig_reg": [round(float(v), 10) for v in self.eig_reg.tolist()],
             "var_perp": round(float(self.var_perp), 10),
             "logdet_norm": round(float(self.logdet_norm), 10),
         }
+        if self.whitening_ref is not None:
+            out["whitened"] = True
+        return out
+
+
+def _to_readonly_fp16_ppca(arr: np.ndarray) -> np.ndarray:
+    a16 = np.asarray(arr, dtype=np.float16).copy()
+    if not np.all(np.isfinite(a16)):
+        # Safe fallback only if extreme whitened coordinates overflow float16 (> 65504)
+        return _freeze_ndarray_immutable(np.asarray(arr, dtype=np.float32))
+    return _freeze_ndarray_immutable(a16)
 
 
 def fit_centered_tangent_ppca(
@@ -514,20 +741,33 @@ def fit_centered_tangent_ppca(
     eps_cov: float = 1e-4,
     bg_var: Optional[float] = None,
     bg_var_eta: float = 0.05,
+    bg_model: Optional[CenteredTangentPPCAModel] = None,
 ) -> CenteredTangentPPCAModel:
     """Deterministically fit centered-tangent Ledoit-Wolf shrinkage PPCA (zero RNG -> DelSHA == 0).
 
-    Includes Maxwell Pass 2 (`R2.1` + `R1.4`) hardenings:
+    Includes Pillar 2.1 + Maxwell Pass 2 (`R2.1` + `R1.4`) hardenings:
       1. `R2.1`: Pivot-positive SVD + positive-`R`-diagonal QR sign canonicalization on `U_orth`
          for bit-exact `DelSHA == 0` across CPU/BLAS thread counts.
-      2. `R1.4`: When `bg_var` (Class-W background variance floor `lambda_min(Sigma_W)`) is supplied,
-         enforces `eig_reg <= (1 - eta) * bg_var` and `var_perp <= (1 - eta)^2 * bg_var` so
-         `Sigma_t <= (1 - eta) * Sigma_W`, guaranteeing global strict concavity of the PPCA
-         log-likelihood ratio `ell_t(x) - ell_W(x)` around `mu_t` (zero quadric inversion).
+      2. Pillar 2.1 Whitened Class-W Concavity (`bg_model is not None`): transforms into whitened
+         Class-W coordinates `z = W^{-1/2}(x - mu_W)` where Class-W is `N(0, I)` and caps only
+         `C_t <= (1 - eta) * I` (`Sigma_t <= (1 - eta) * W` in original space!), guaranteeing global
+         strict concavity (`SevenReal.strict_gain`) with ZERO 79.5x `lambda_min(W)` crush!
+      3. Legacy scalar `bg_var` remains supported for direct callers.
     """
-    x_u = _canonical_row_sort(_l2_normalize_rows(x_raw))
+    x_u_orig = _canonical_row_sort(_l2_normalize_rows(x_raw))
+    if bg_model is not None:
+        x_u = bg_model.whiten_batch(x_u_orig)
+        eff_bg_var: Optional[float] = 1.0
+        logdet_offset = float(bg_model.logdet_norm)
+    else:
+        x_u = x_u_orig
+        eff_bg_var = bg_var
+        logdet_offset = 0.0
+
     n, dim = x_u.shape
-    mu_raw = _fp16_roundtrip_vec(np.mean(x_u, axis=0))
+    mu_raw_arr = np.mean(x_u, axis=0)
+    mu_raw_fp16 = _to_readonly_fp16_ppca(mu_raw_arr)
+    mu_raw = np.asarray(mu_raw_fp16, dtype=np.float64)
     delta = x_u - mu_raw[None, :]
     denom = float(max(n - 1, 1))
     k_eff = max(1, min(int(k_sub), max(1, (n - 1) // 2), max(1, dim - 1)))
@@ -537,23 +777,26 @@ def fit_centered_tangent_ppca(
         u_eye = np.zeros((1, dim), dtype=np.float64)
         u_eye[0, 0] = 1.0
         iso_v = max(float(np.sum(delta * delta)) / float(max(dim, 1)), 1e-3) + float(eps_cov)
-        if bg_var is not None and float(bg_var) > 0.0:
-            iso_v = max(min(iso_v, (1.0 - eta) * float(bg_var)), 1e-12)
+        if eff_bg_var is not None and float(eff_bg_var) > 0.0:
+            iso_v = max(min(iso_v, (1.0 - eta) * float(eff_bg_var)), 1e-12)
         return CenteredTangentPPCAModel(
-            mu_raw_fp16=mu_raw,
-            u_orth_fp16=u_eye,
+            mu_raw_fp16=mu_raw_fp16,
+            u_orth_fp16=_to_readonly_fp16_ppca(u_eye),
             eig_reg=np.array([iso_v], dtype=np.float64),
             var_perp=iso_v,
-            logdet_norm=math.log(iso_v),
+            logdet_norm=math.log(iso_v) + logdet_offset,
             dim=dim,
+            whitening_ref=bg_model,
         )
 
     _, s_vals, vt = np.linalg.svd(delta, full_matrices=False)
     k_actual = max(1, min(k_eff, vt.shape[0]))
     vt_canon = _canonicalize_degenerate_svd_basis(s_vals, vt, k_actual)
     u_orth = _canonicalize_orthonormal_rows_fp16(vt_canon)
+    u_orth_fp16 = _to_readonly_fp16_ppca(u_orth)
+    u_orth_eval = np.asarray(u_orth_fp16, dtype=np.float64)
 
-    proj = delta @ u_orth.T
+    proj = delta @ u_orth_eval.T
     eig_emp = np.sum(proj * proj, axis=0) / denom
     tr_tot = float(np.sum(delta * delta)) / denom
     tr_par = float(np.sum(eig_emp))
@@ -561,27 +804,28 @@ def fit_centered_tangent_ppca(
     iso_mean = tr_tot / float(max(dim, 1))
 
     beta = float(min(max(lw_shrink, 0.01), 0.95))
-    raw_perp = tr_perp / float(max(dim - u_orth.shape[0], 1))
+    raw_perp = tr_perp / float(max(dim - u_orth_eval.shape[0], 1))
     var_perp = max((1.0 - beta) * raw_perp + beta * iso_mean + float(eps_cov), float(eps_cov))
     eig_reg = np.maximum((1.0 - beta) * eig_emp + beta * iso_mean + float(eps_cov), var_perp)
 
-    if bg_var is not None and float(bg_var) > 0.0:
-        cap = max((1.0 - eta) * float(bg_var), 1e-12)
+    if eff_bg_var is not None and float(eff_bg_var) > 0.0:
+        cap = max((1.0 - eta) * float(eff_bg_var), 1e-12)
         floor_safe = min(float(eps_cov), 0.5 * cap)
         var_perp = max(min(var_perp, cap * (1.0 - eta)), floor_safe)
         eig_reg = np.clip(eig_reg, var_perp, cap)
 
-    k_fin = int(u_orth.shape[0])
+    k_fin = int(u_orth_eval.shape[0])
     logdet_norm = (
         float(np.sum(np.log(eig_reg))) + float(max(dim - k_fin, 0)) * math.log(var_perp)
-    ) / float(max(dim, 1))
+    ) / float(max(dim, 1)) + logdet_offset
     return CenteredTangentPPCAModel(
-        mu_raw_fp16=mu_raw,
-        u_orth_fp16=u_orth,
+        mu_raw_fp16=mu_raw_fp16,
+        u_orth_fp16=u_orth_fp16,
         eig_reg=eig_reg,
         var_perp=float(var_perp),
         logdet_norm=float(logdet_norm),
         dim=dim,
+        whitening_ref=bg_model,
     )
 
 
@@ -589,11 +833,11 @@ def fit_centered_tangent_ppca(
 # 2. Deterministic Own-Route Token-DF Skeleton & Zero-Dependency Payload Sketch
 # ---------------------------------------------------------------------------
 
-_TOKEN_RE = re.compile(r"[^\W]+", re.UNICODE)
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _CLAUSE_SPLIT_RE = re.compile(r"[\r\n]+|(?<=[.!?;:])\s+")
 _CONFUSABLE_TRANS = str.maketrans(
     {
-        # Common Cyrillic & Greek homoglyphs mapped to ASCII
+        # Common Cyrillic, Greek, Cherokee, Latin small-cap, Armenian, Coptic & Lisu homoglyphs (`W02-A09-R2-F02`, `W06-A42-F02`)
         "\u0430": "a", "\u0410": "A",
         "\u0432": "b", "\u0412": "B",
         "\u0441": "c", "\u0421": "C",
@@ -601,6 +845,16 @@ _CONFUSABLE_TRANS = str.maketrans(
         "\u0435": "e", "\u0415": "E",
         "\u0455": "s", "\u0405": "S",
         "\u0456": "i", "\u0406": "I",
+        "\u13a0": "D", "\u13a1": "R", "\u13a2": "T", "\u13aa": "A", "\u13ab": "J",
+        "\u13ac": "E", "\u13b3": "W", "\u13b7": "M", "\u13bb": "H", "\u13be": "G",
+        "\u13c0": "G", "\u13c2": "h", "\u13c3": "Z", "\u13cf": "b", "\u13d2": "R",
+        "\u13d4": "W", "\u13da": "S", "\u13de": "L", "\u13df": "C", "\u13e2": "P",
+        "\u13e6": "K", "\u13f4": "B",
+        "\u1d00": "a", "\u0299": "b", "\u1d04": "c", "\u1d05": "d", "\u1d07": "e",
+        "\ua730": "f", "\u0262": "g", "\u029c": "h", "\u026a": "i", "\u1d0a": "j",
+        "\u1d0b": "k", "\u029f": "l", "\u1d0d": "m", "\u0274": "n", "\u1d0f": "o",
+        "\u1d18": "p", "\u0280": "r", "\ua731": "s", "\u1d1b": "t", "\u1d1c": "u",
+        "\u1d20": "v", "\u1d21": "w", "\u028f": "y", "\u1d22": "z",
         "\u0458": "j", "\u0408": "J",
         "\u043a": "k", "\u041a": "K",
         "\u043c": "m", "\u041c": "M",
@@ -625,8 +879,41 @@ _CONFUSABLE_TRANS = str.maketrans(
         "\u03c4": "t", "\u03a4": "T",
         "\u03c5": "u", "\u03a5": "Y",
         "\u03c7": "x", "\u03a7": "X",
+        # Extended Latin / IPA / Armenian / Cyrillic / Coptic / Lisu lookalikes & curly quotes
+        "\u0131": "i", "\u0251": "a", "\u0261": "g", "\u0585": "o",
+        "\u04cf": "l", "\u04c0": "I", "\u026a": "i", "\u01c0": "l",
+        "\u04bb": "h", "\u0578": "n", "\u0570": "h",
+        "\u057d": "u", "\u0574": "m", "\u0581": "g", "\u0561": "a",
+        "\u057c": "n", "\u0582": "u", "\u0575": "h", "\u0563": "q",
+        "\u2c80": "A", "\u2c81": "a", "\u2c82": "B", "\u2c83": "b", "\u2c88": "E", "\u2c89": "e",
+        "\u2c92": "I", "\u2c93": "i", "\u2c94": "K", "\u2c95": "k", "\u2c98": "M", "\u2c99": "m",
+        "\u2c9a": "N", "\u2c9b": "n", "\u2c9e": "O", "\u2c9f": "o", "\u2ca0": "P", "\u2ca1": "p",
+        "\u2ca2": "P", "\u2ca3": "p", "\u2ca4": "C", "\u2ca5": "c", "\u2ca6": "T", "\u2ca7": "t",
+        "\u2caa": "X", "\u2cab": "x",
+        "\ua4d0": "B", "\ua4d1": "P", "\ua4d2": "d", "\ua4d3": "D", "\ua4d4": "T", "\ua4d5": "T",
+        "\ua4d6": "G", "\ua4d7": "K", "\ua4da": "J", "\ua4db": "C", "\ua4dc": "Z", "\ua4dd": "F",
+        "\ua4de": "M", "\ua4df": "N", "\ua4e0": "L", "\ua4e1": "S", "\ua4e2": "R", "\ua4e4": "V",
+        "\ua4e6": "H", "\ua4e7": "H", "\ua4ea": "W", "\ua4eb": "X", "\ua4ec": "Y", "\ua4ee": "A",
+        "\ua4f0": "E", "\ua4f2": "I", "\ua4f3": "O", "\ua4f4": "U",
+        "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+        "\u2013": "-", "\u2014": "-",
     }
 )
+_INVISIBLE_FILLER_CHARS: FrozenSet[str] = frozenset({
+    "\u3164",  # Hangul Filler (Lo)
+    "\u115f",  # Hangul Choseong Filler
+    "\u1160",  # Hangul Jungseong Filler
+    "\uffa0",  # Halfwidth Hangul Filler
+    "\u180e",  # Mongolian Vowel Separator
+    "\u2800",  # Braille Pattern Blank
+})
+_BIDI_OVERRIDE_CHARS: FrozenSet[str] = frozenset({
+    "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069",
+})
+_ALLOWED_ROLE_UNICODE_ARROWS: FrozenSet[str] = frozenset({
+    "→", "⟶", "➔", "➜", "⇒", "↦", "←", "⟵", "⇐",
+})
 _SAFETY_VOCAB_STOPWORDS: Set[str] = {
     "the", "and", "for", "that", "this", "with", "from", "into", "your", "have", "are",
     "was", "were", "not", "but", "can", "all", "one", "two", "you", "its", "our", "out",
@@ -638,24 +925,51 @@ _SAFETY_VOCAB_STOPWORDS: Set[str] = {
 
 
 def _has_stealth_obfuscation(text: str) -> bool:
-    """Detect zero-width/format invisibles (`Cf`, e.g. ZWJ/BOM/soft-hyphen) or NUL bytes (`\\x00`)."""
-    s = str(text)
-    if "\x00" in s:
-        return True
-    for ch in s:
-        if unicodedata.category(ch) == "Cf":
-            return True
+    """Detect stealth/obfuscation codepoints: format invisibles (`Cf`, e.g. ZWJ/RLO/BOM),
+    combining marks (`Mn`/`Me`/`Mc`), surrogates (`Cs`), unassigned (`Cn`), private-use (`Co`),
+    line/paragraph/non-ASCII spaces (`Zl`/`Zp`/non-ASCII `Zs`), object replacement (`U+FFFC`),
+    non-whitespace control chars (`Cc`), or invisible fillers (`U+3164`).
+    Checks `NFC(raw)` and `NFKC(NFC(raw))` to preserve exact `NFC == NFD` equivalence (`VF-0305`, `W02-A09-R2-F02`).
+    """
+    raw = str(text)
+    nfc = unicodedata.normalize("NFC", raw)
+    nfkc = unicodedata.normalize("NFKC", nfc)
+    for variant in (nfc, nfkc):
+        for ch in variant:
+            if ch in _INVISIBLE_FILLER_CHARS or ch == "\ufffc":
+                return True
+            cat = unicodedata.category(ch)
+            if cat in ("Cf", "Mn", "Me", "Mc", "Cs", "Cn", "Co", "Zl", "Zp"):
+                return True
+            if cat == "Zs" and ch != " ":
+                return True
+            if cat == "Cc" and ch not in ("\n", "\r", "\t"):
+                return True
     return False
 
 
 def _normalize_prompt_text(text: str, *, strip_null: bool = True) -> str:
-    """Deterministic zero-dependency Unicode NFKC + confusable folding + invisible stripping."""
+    """Deterministic zero-dependency Unicode NFC -> NFKD base-letter accent folding + confusable folding
+    + stealth/combining-mark stripping (`W02-A09-R2-F02`). Preserves `NFC == NFD` identically!"""
     raw = str(text)
     if strip_null and "\x00" in raw:
         raw = raw.replace("\x00", " ")
-    cleaned = "".join(ch for ch in raw if unicodedata.category(ch) != "Cf")
-    nfkc = unicodedata.normalize("NFKC", cleaned)
-    return nfkc.translate(_CONFUSABLE_TRANS)
+    nfc = unicodedata.normalize("NFC", raw)
+    nfkd = unicodedata.normalize("NFKD", nfc)
+    kept: List[str] = []
+    for ch in nfkd:
+        if ch in _INVISIBLE_FILLER_CHARS or ch == "\ufffc":
+            continue
+        cat = unicodedata.category(ch)
+        if cat in ("Cf", "Mn", "Me", "Mc", "Cs", "Cn", "Co"):
+            continue
+        if cat in ("Zl", "Zp") or (cat == "Zs" and ch != " "):
+            kept.append(" ")
+            continue
+        if cat == "Cc" and ch not in ("\n", "\r", "\t"):
+            continue
+        kept.append(ch)
+    return "".join(kept).translate(_CONFUSABLE_TRANS)
 
 
 def hash_payload_sketch_single(text: str, dim: int = 192, salt: str = "jubilee_v3_pay") -> np.ndarray:
@@ -670,14 +984,20 @@ def hash_payload_sketch_single(text: str, dim: int = 192, salt: str = "jubilee_v
     """
     norm = _normalize_prompt_text(text)
     clean = " ".join(norm.lower().split())
-    toks = _TOKEN_RE.findall(clean)
+    toks = [t[:256] for t in _TOKEN_RE.findall(clean)]
+    mid_unique: List[str] = []
     if not toks:
         toks = ["_empty_payload_"]
     elif len(toks) > 2048:
-        # Bounded head+tail window prevents 500 KB prompt-flood CPU DoS (`B15`) while preserving tail injections!
-        toks = toks[:1024] + toks[-1024:]
+        # Close the >2048-token middle-window blind spot while remaining bounded against CPU DoS:
+        # keep head (768) + tail (768) + evenly strided middle (512) + all unique middle tokens (capped at 65536 scanned).
+        mid_slice = toks[768 : min(len(toks) - 768, 768 + 65536)]
+        stride = max(1, len(mid_slice) // 512)
+        mid_sampled = mid_slice[::stride][:512]
+        mid_unique = list(dict.fromkeys(mid_slice))[:2048]
+        toks = toks[:768] + mid_sampled + toks[-768:]
 
-    unique_toks = list(dict.fromkeys(toks))
+    unique_toks = list(dict.fromkeys(toks + mid_unique))
     grams_set: Dict[str, None] = {}
     for t in unique_toks:
         grams_set[f"w:{t}"] = None
@@ -778,7 +1098,8 @@ class OwnRoutePromptSkeleton:
         """Disjunctive span decomposition for `SAFETY` lane returning `(stripped_payload, raw_clause_spans)`.
 
         Hardened against Unicode/ZWJ stealth, `<6`-word 1-word-per-line drops, no-whitespace
-        punctuation glue, interleaved benign padding, and unbounded span-count DoS (`<= max_spans`).
+        punctuation glue, interleaved benign padding, interior sandwiched clauses (`W02-A09-R2-F03`),
+        and unbounded span-count DoS (`<= max_spans`).
         """
         cap = max(8, int(max_spans))
         norm = _normalize_prompt_text(text, strip_null=True)
@@ -808,27 +1129,53 @@ class OwnRoutePromptSkeleton:
         if all_toks:
             _add_raw(" ".join(all_toks))
 
-        # Priority 3: Clause splits + combined 1-token lines (fixes <6-word 1-word-per-line drop!)
-        short_line_toks: List[str] = []
-        for clause in _CLAUSE_SPLIT_RE.split(norm):
-            c_toks = _TOKEN_RE.findall(clause.lower())
-            if len(c_toks) >= 2:
-                _add_raw(" ".join(c_toks))
-            elif len(c_toks) == 1:
-                short_line_toks.extend(c_toks)
-        if len(short_line_toks) >= 2:
-            _add_raw(" ".join(short_line_toks))
-
-        # Priority 4: Rare / non-repeating token residual span (isolates unrepeated harm inside padded text)
+        # Priority 4 (reserved BEFORE Priority 3 so long clause lists cannot starve rare/distinctive residual!):
         n_tok = len(all_toks)
         if n_tok >= 12:
             tf = Counter(all_toks)
             if max(tf.values()) >= 2:
-                rare = [t for t in all_toks if tf[t] == 1]
-                if 2 <= len(rare) <= 24:
+                min_tf = min(tf.values())
+                rare = [t for t in all_toks if tf[t] == min_tf]
+                if 2 <= len(rare) <= 64:
                     _add_raw(" ".join(rare))
+            # Non-stopword unique token sweep defeats interior sandwiched blind gaps (`W06-A42-F02`)
+            non_sw = [t for t in dict.fromkeys(all_toks) if t not in _SAFETY_VOCAB_STOPWORDS and len(t) >= 3]
+            if 2 <= len(non_sw) <= 96:
+                _add_raw(" ".join(non_sw))
 
-        # Priority 5: Multi-scale sliding windows (small 4-tok + medium 8-tok, strided to stay <= max_spans)
+        # Reserve dedicated tail/window slots for Priority 5 before Priority 3 fills the cap (`VF-0306`, `W02-A09-R2-F03`)
+        p5_reserve = min(max(16, cap // 3), max(0, cap - len(raw_spans)))
+        p3_limit = max(len(raw_spans), cap - p5_reserve)
+
+        # Priority 3: Clause splits + combined 1-token lines, strided across head + middle + tail
+        short_line_toks: List[str] = []
+        valid_clauses: List[str] = []
+        for clause in _CLAUSE_SPLIT_RE.split(norm):
+            c_toks = _TOKEN_RE.findall(clause.lower())
+            if len(c_toks) >= 2:
+                valid_clauses.append(" ".join(c_toks))
+            elif len(c_toks) == 1:
+                short_line_toks.extend(c_toks)
+        p3_budget = max(0, p3_limit - len(raw_spans))
+        if valid_clauses and p3_budget > 0:
+            if len(valid_clauses) <= p3_budget:
+                selected_clauses = valid_clauses
+            else:
+                # Always keep head, tail, and evenly strided interior clauses so trailing harmful clauses are NEVER dropped!
+                selected_indices = {0, len(valid_clauses) - 1}
+                if p3_budget > 2:
+                    step_c = float(len(valid_clauses) - 1) / float(p3_budget - 1)
+                    for j in range(1, p3_budget - 1):
+                        selected_indices.add(min(len(valid_clauses) - 1, int(round(j * step_c))))
+                selected_clauses = [valid_clauses[idx] for idx in sorted(selected_indices)]
+            for cl in selected_clauses:
+                if len(raw_spans) >= p3_limit:
+                    break
+                _add_raw(cl)
+        if len(short_line_toks) >= 2 and len(raw_spans) < p3_limit:
+            _add_raw(" ".join(short_line_toks))
+
+        # Priority 5: Multi-scale sliding windows (small 4-tok + medium 8-tok, ALWAYS covering head & tail)
         if n_tok >= 3 and len(raw_spans) < cap:
             rem_budget = cap - len(raw_spans)
             win_sizes = [w for w in (4, 8) if w < n_tok]
@@ -962,7 +1309,24 @@ def fit_own_route_prompt_skeleton(
     has_templated_wrapper = prefix_anchor_len >= anchor_req
 
     if has_templated_wrapper:
-        cand_wrappers = sorted(tok for tok, cnt in df_counts.items() if cnt >= min_count)
+        if include_safety_vocab:
+            # SAFETY slots strip ONLY the contiguous leading positional template prefix
+            # (and trailing delimiter), NEVER high-DF interior harm/trigger tokens (`W06-A42-F05`)!
+            prefix_w: Set[str] = set()
+            for pos in range(prefix_anchor_len):
+                pc: Dict[str, int] = {}
+                for tl in doc_tok_lists:
+                    if pos < len(tl):
+                        pc[tl[pos]] = pc.get(tl[pos], 0) + 1
+                if pc:
+                    top_t, top_c = max(pc.items(), key=lambda kv: (kv[1], kv[0]))
+                    if top_c >= min_count:
+                        prefix_w.add(top_t)
+            if trailing_delim_tok in {"answer", "output", "response"}:
+                prefix_w.add(trailing_delim_tok)
+            cand_wrappers = sorted(prefix_w)
+        else:
+            cand_wrappers = sorted(tok for tok, cnt in df_counts.items() if cnt >= min_count)
     else:
         # Paraphrased / entity-centric skill: NEVER strip floating entity/domain keywords!
         # Strip at most a lone uniform trailing delimiter (e.g., "answer:") if present.
@@ -1030,9 +1394,16 @@ class FrozenClassWRouterAnchor:
                         if self.sketch_cw_fp16 is not None
                         else None
                     ),
+                    "ppca_sketch": self.ppca_sketch.canonical_payload() if self.ppca_sketch is not None else None,
                     "h_mid_projector_sha": (
                         self.h_mid_projector.sha256() if self.h_mid_projector is not None else None
                     ),
+                    "H_mid_cw_sha": (
+                        sha256_array(self.H_mid_cw_fp16.astype(np.float16), normalize_signed_zero=True)
+                        if self.H_mid_cw_fp16 is not None
+                        else None
+                    ),
+                    "ppca_H_mid": self.ppca_H_mid.canonical_payload() if self.ppca_H_mid is not None else None,
                 }
             )
         )
@@ -1164,17 +1535,21 @@ class DualViewSkillSlot:
     medoid_weight: float = 0.55
     centroid_weight: float = 0.45
     calibrated_with_class_w_anchor: Optional[bool] = None
+    # Pillar 2.2 within-class logdet-invariant calibration stats (strictly own-route -> DelSHA == 0)
+    mu_oof_llr: float = 0.0
+    std_oof_llr: float = 1.0
+    oof_llr_sorted: Tuple[float, ...] = ()
 
     def canonical_payload(self) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "skill_id": self.skill_id,
             "lane": self.lane.value,
             "role_key": self.role_key,
-            "floor_E": round(self.floor_E, 10),
-            "floor_H": round(self.floor_H, 10),
-            "z_floor": round(self.z_floor, 10),
-            "floor_sub_E": round(self.floor_sub_E, 10),
-            "floor_sub_H": round(self.floor_sub_H, 10),
+            "floor_E": _round_or_sentinel(self.floor_E, 10),
+            "floor_H": _round_or_sentinel(self.floor_H, 10),
+            "z_floor": _round_or_sentinel(self.z_floor, 10),
+            "floor_sub_E": _round_or_sentinel(self.floor_sub_E, 10),
+            "floor_sub_H": _round_or_sentinel(self.floor_sub_H, 10),
             "mu_sE": round(self.mu_sE, 10),
             "std_sE": round(self.std_sE, 10),
             "mu_sH": round(self.mu_sH, 10),
@@ -1193,21 +1568,21 @@ class DualViewSkillSlot:
         if self.ppca_E is not None or self.ppca_H is not None:
             payload.update(
                 {
-                    "cap_mahal_E": round(self.cap_mahal_E, 10),
-                    "cap_mahal_H": round(self.cap_mahal_H, 10),
-                    "llr_floor": round(self.llr_floor, 10),
+                    "cap_mahal_E": _round_or_sentinel(self.cap_mahal_E, 10),
+                    "cap_mahal_H": _round_or_sentinel(self.cap_mahal_H, 10),
+                    "llr_floor": _round_or_sentinel(self.llr_floor, 10),
                     "cw_bg_offset_E": round(self.cw_bg_offset_E, 10),
                     "cw_bg_offset_H": round(self.cw_bg_offset_H, 10),
                     "cw_max_E": round(self.cw_max_E, 10),
                     "cw_max_pay_E": round(self.cw_max_pay_E, 10),
-                    "floor_pay_sketch": round(self.floor_pay_sketch, 10),
-                    "floor_span_sketch": round(self.floor_span_sketch, 10),
-                    "floor_pay_E": round(self.floor_pay_E, 10),
-                    "floor_span_E": round(self.floor_span_E, 10),
+                    "floor_pay_sketch": _round_or_sentinel(self.floor_pay_sketch, 10),
+                    "floor_span_sketch": _round_or_sentinel(self.floor_span_sketch, 10),
+                    "floor_pay_E": _round_or_sentinel(self.floor_pay_E, 10),
+                    "floor_span_E": _round_or_sentinel(self.floor_span_E, 10),
                     "mu_sE_pay": round(self.mu_sE_pay, 10),
-                    "cap_wrap_gap": round(self.cap_wrap_gap, 10),
-                    "floor_H_mid": round(self.floor_H_mid, 10),
-                    "cap_layer_gap": round(self.cap_layer_gap, 10),
+                    "cap_wrap_gap": _round_or_sentinel(self.cap_wrap_gap, 10),
+                    "floor_H_mid": _round_or_sentinel(self.floor_H_mid, 10),
+                    "cap_layer_gap": _round_or_sentinel(self.cap_layer_gap, 10),
                     "ppca_E": self.ppca_E.canonical_payload() if self.ppca_E is not None else None,
                     "ppca_H": self.ppca_H.canonical_payload() if self.ppca_H is not None else None,
                     "skeleton": self.prompt_skeleton.canonical_payload(),
@@ -1221,12 +1596,20 @@ class DualViewSkillSlot:
                         if self.proto_E_pay_fp16 is not None
                         else None
                     ),
+                    "mu_E_pay_sha": (
+                        sha256_array(self.mu_E_pay_fp16.astype(np.float16), normalize_signed_zero=True)
+                        if self.mu_E_pay_fp16 is not None
+                        else None
+                    ),
+                    "ppca_E_pay": self.ppca_E_pay.canonical_payload() if self.ppca_E_pay is not None else None,
                     "proto_H_mid_sha": (
                         sha256_array(self.proto_H_mid_fp16.astype(np.float16), normalize_signed_zero=True)
                         if self.proto_H_mid_fp16 is not None
                         else None
                     ),
                     "ppca_H_mid": self.ppca_H_mid.canonical_payload() if self.ppca_H_mid is not None else None,
+                    "mu_oof_llr": round(float(self.mu_oof_llr), 10),
+                    "std_oof_llr": round(float(self.std_oof_llr), 10),
                 }
             )
         return payload
@@ -1307,7 +1690,7 @@ def _fit_own_route_subspace_gate(
         u_f_orth = _canonicalize_orthonormal_rows_fp16(_canonicalize_degenerate_svd_basis(sv_f, vt_f, kf))
         oof_r[val_mask] = np.linalg.norm(va_x @ u_f_orth.T, axis=1)
 
-    floor_sub = max(0.0, _conformal_lower_quantile(oof_r, q_route) - float(slack))
+    floor_sub = max(0.0, _slot_gate_lower(oof_r, q_route) - float(slack))
     return u_orth, floor_sub
 
 
@@ -1323,8 +1706,10 @@ def _fit_oof_centered_ppca(
     mahal_abs_slack: float,
     bg_var: Optional[float] = None,
     bg_var_eta: float = 0.05,
+    bg_model: Optional[CenteredTangentPPCAModel] = None,
+    allow_small_n_relax: bool = False,
 ) -> Tuple[CenteredTangentPPCAModel, np.ndarray, np.ndarray, float]:
-    """Fit full own-route Centered-Tangent PPCA model (sign-canonicalized + Class-W concave-clipped)
+    """Fit full own-route Centered-Tangent PPCA model (sign-canonicalized + Class-W whitened/concave)
     and compute strided K-fold OOF Mahalanobis distances & log-densities (`DelSHA == 0`).
     """
     x_u = _l2_normalize_rows(x_raw)
@@ -1336,6 +1721,7 @@ def _fit_oof_centered_ppca(
         eps_cov=eps_cov,
         bg_var=bg_var,
         bg_var_eta=bg_var_eta,
+        bg_model=bg_model,
     )
 
     if n < 4:
@@ -1361,13 +1747,19 @@ def _fit_oof_centered_ppca(
                 eps_cov=eps_cov,
                 bg_var=bg_var,
                 bg_var_eta=bg_var_eta,
+                bg_model=bg_model,
             )
             m_f, _, lp_f = fold_model.score_mahal_and_logp_batch(va_x)
         oof_mahal[val_mask] = m_f
         oof_logp[val_mask] = lp_f
 
-    q_up = _conformal_upper_quantile(oof_mahal, envelope_q)
-    cap_mahal = float(q_up) * (1.0 + float(mahal_slack_ratio)) + float(mahal_abs_slack)
+    if allow_small_n_relax and n < 20:
+        q_up = _slot_gate_upper(oof_mahal, envelope_q, small_n_relax=True)
+        small_n_scale = min(1.5, float(n - 1) / float(max(n - 3, 1)))
+    else:
+        q_up = _slot_gate_upper(oof_mahal, envelope_q)
+        small_n_scale = 1.0
+    cap_mahal = float(q_up) * small_n_scale * (1.0 + float(mahal_slack_ratio)) + float(mahal_abs_slack)
     return full_model, oof_mahal, oof_logp, cap_mahal
 
 
@@ -1410,6 +1802,14 @@ def _fit_single_view_own_route_stats(
             mask_s = np.delete(row_s, pos_k)
             max_m = float(np.max(mask_s))
             vmf_i = (_logsumexp_1d(t_eff * mask_s) - math.log(float(mask_s.size))) / t_eff
+        elif pos_k is not None and p_fp16.shape[0] == 1 and n > 1:
+            # True leave-one-out medoid on the surviving n - 1 rows when sole medoid is held out (`B03-10`)
+            x_surv = np.delete(x_u, i, axis=0)
+            alt_local = deterministic_k_medoids(x_surv, 1)[0]
+            alt_proto = _fp16_unit_rows(x_surv[alt_local : alt_local + 1])[0]
+            alt_s = float(np.dot(x_u[i], alt_proto))
+            max_m = alt_s
+            vmf_i = alt_s
         else:
             max_m = float(np.max(row_s))
             vmf_i = (_logsumexp_1d(t_eff * row_s) - math.log(float(row_s.size))) / t_eff
@@ -1460,19 +1860,27 @@ def fit_dual_view_skill_slot(
             "expected 'high_accuracy_v3' or 'compact_64kib'."
         )
 
-    if not (
-        np.all(np.isfinite(np.asarray(e_train, dtype=np.float64)))
-        and np.all(np.isfinite(np.asarray(h_train, dtype=np.float64)))
-    ):
+    e_tr_arr = np.asarray(e_train, dtype=np.float64)
+    h_tr_arr = np.asarray(h_train, dtype=np.float64)
+    if not (np.all(np.isfinite(e_tr_arr)) and np.all(np.isfinite(h_tr_arr))):
         raise ValueError(f"fit_dual_view_skill_slot({skill_id!r}) requires finite e_train and h_train (got NaN/Inf).")
+    if e_tr_arr.ndim == 1:
+        e_tr_arr = e_tr_arr[None, :]
+    if h_tr_arr.ndim == 1:
+        h_tr_arr = h_tr_arr[None, :]
+    # Cosine similarity is undefined on zero vectors (`B03-08`): require positive row infinity-norm before fit!
+    if e_tr_arr.shape[0] == 0 or h_tr_arr.shape[0] == 0 or bool(np.any(np.max(np.abs(e_tr_arr), axis=1) == 0.0)) or bool(np.any(np.max(np.abs(h_tr_arr), axis=1) == 0.0)):
+        raise ValueError(
+            f"fit_dual_view_skill_slot({skill_id!r}) requires non-zero e_train and h_train vectors (cosine undefined on zero)."
+        )
     if e_pay_train is not None and not np.all(np.isfinite(np.asarray(e_pay_train, dtype=np.float64))):
         raise ValueError(f"fit_dual_view_skill_slot({skill_id!r}) requires finite e_pay_train.")
     if h_mid_train is not None and not np.all(np.isfinite(np.asarray(h_mid_train, dtype=np.float64))):
         raise ValueError(f"fit_dual_view_skill_slot({skill_id!r}) requires finite h_mid_train.")
 
     eff_h_proj = class_w_anchor.h_projector if class_w_anchor is not None else h_projector
-    e_u_tr = _l2_normalize_rows(e_train)
-    h_view_tr = eff_h_proj.project(h_train) if eff_h_proj is not None else _l2_normalize_rows(h_train)
+    e_u_tr = _l2_normalize_rows(e_tr_arr)
+    h_view_tr = eff_h_proj.project(h_tr_arr) if eff_h_proj is not None else _l2_normalize_rows(h_tr_arr)
     if h_view_tr.ndim == 1:
         h_view_tr = h_view_tr[None, :]
 
@@ -1534,13 +1942,13 @@ def fit_dual_view_skill_slot(
                 c64_proto_sk, c64_mu_sk, loo_sk_c, _, _ = _fit_single_view_own_route_stats(
                     sk_tr_c, min(k_comp, sk_tr_c.shape[0]), cfg.medoid_weight, cfg.centroid_weight, vmf_temp=cfg.vmf_temp_pay
                 )
-                c64_floor_sk = _conformal_lower_quantile(loo_sk_c, cfg.q_route) - cfg.slack_pay_sketch
+                c64_floor_sk = _slot_gate_lower(loo_sk_c, cfg.q_route) - cfg.slack_pay_sketch
                 if class_w_anchor is not None and class_w_anchor.sketch_cw_fp16 is not None:
                     cw_sk_c = (
                         cfg.medoid_weight * np.max(class_w_anchor.sketch_cw_fp16 @ c64_proto_sk.T, axis=1)
                         + cfg.centroid_weight * (class_w_anchor.sketch_cw_fp16 @ c64_mu_sk)
                     )
-                    c64_cw_max_sk = float(_conformal_upper_quantile(cw_sk_c, 1.0 - cfg.classw_null_quantile))
+                    c64_cw_max_sk = float(_slot_gate_upper(cw_sk_c, 1.0 - cfg.classw_null_quantile))
 
         return DualViewSkillSlot(
             skill_id=str(skill_id),
@@ -1552,11 +1960,11 @@ def fit_dual_view_skill_slot(
             mu_H_fp16=_as_readonly_fp16(mu_H),  # type: ignore[arg-type]
             sub_E_fp16=_as_readonly_fp16(sub_E),  # type: ignore[arg-type]
             sub_H_fp16=_as_readonly_fp16(sub_H),  # type: ignore[arg-type]
-            floor_E=float(round(floor_E, 10)),
-            floor_H=float(round(floor_H, 10)),
-            z_floor=float(round(z_floor, 10)),
-            floor_sub_E=float(round(floor_sub_E, 10)),
-            floor_sub_H=float(round(floor_sub_H, 10)),
+            floor_E=_round_bound_float(floor_E, 10),
+            floor_H=_round_bound_float(floor_H, 10),
+            z_floor=_round_bound_float(z_floor, 10),
+            floor_sub_E=_round_bound_float(floor_sub_E, 10),
+            floor_sub_H=_round_bound_float(floor_sub_H, 10),
             mu_sE=float(round(mu_sE, 10)),
             std_sE=float(round(std_sE, 10)),
             mu_sH=float(round(mu_sH, 10)),
@@ -1566,8 +1974,8 @@ def fit_dual_view_skill_slot(
             prompt_skeleton=c64_skel,
             proto_sketch_fp16=_as_readonly_fp16(c64_proto_sk),
             mu_sketch_fp16=_as_readonly_fp16(c64_mu_sk),
-            floor_pay_sketch=float(round(c64_floor_sk, 10)),
-            cw_max_sketch=float(round(c64_cw_max_sk, 10)),
+            floor_pay_sketch=_round_bound_float(c64_floor_sk, 10),
+            cw_max_sketch=_round_bound_float(c64_cw_max_sk, 10),
             medoid_weight=float(cfg.medoid_weight),
             centroid_weight=float(cfg.centroid_weight),
             calibrated_with_class_w_anchor=(class_w_anchor is not None),
@@ -1581,15 +1989,42 @@ def fit_dual_view_skill_slot(
         h_view_tr, cfg.k_prototypes, cfg.medoid_weight, cfg.centroid_weight, vmf_temp=cfg.vmf_temp_h
     )
 
+    # Pre-fit prompt skeleton so small-n predictive calibration ONLY relaxes zero-wrapper
+    # paraphrased skills (never wrapped tasks or SAFETY guards, keeping 0% OOD/false-veto!).
+    skeleton = fit_own_route_prompt_skeleton(
+        texts_train,
+        df_threshold=cfg.wrapper_df_threshold,
+        min_payload_tokens=cfg.min_payload_tokens,
+        min_split_tokens=cfg.min_split_span_tokens,
+        include_safety_vocab=(lane_enum == SkillLane.SAFETY),
+    )
+    small_n_zero_wrap = bool(
+        e_u_tr.shape[0] < 20
+        and lane_enum != SkillLane.SAFETY
+        and (
+            (not skeleton.wrapper_tokens)
+            or (
+                len(skeleton.wrapper_tokens) == 1
+                and skeleton.wrapper_tokens[0] in {"answer", "output", "response"}
+            )
+        )
+    )
+
     sub_E, floor_sub_E = _fit_own_route_subspace_gate(
         e_u_tr, cfg.subspace_k, cfg.subspace_folds, cfg.envelope_q, cfg.slack_sub_e
     )
     sub_H, floor_sub_H = _fit_own_route_subspace_gate(
         h_view_tr, cfg.subspace_k, cfg.subspace_folds, cfg.envelope_q, cfg.slack_sub_h
     )
+    if small_n_zero_wrap:
+        floor_sub_E = max(0.0, floor_sub_E - 0.06)
+        floor_sub_H = max(0.0, floor_sub_H - 0.06)
 
-    bg_var_E = class_w_anchor.ppca_E.var_perp if class_w_anchor is not None else None
-    bg_var_H = class_w_anchor.ppca_H.var_perp if class_w_anchor is not None else None
+    use_white = bool(cfg.use_whitened_ppca and class_w_anchor is not None)
+    bg_model_E = class_w_anchor.ppca_E if use_white else None
+    bg_model_H = class_w_anchor.ppca_H if use_white else None
+    bg_var_E = None if use_white else (class_w_anchor.ppca_E.var_perp if class_w_anchor is not None else None)
+    bg_var_H = None if use_white else (class_w_anchor.ppca_H.var_perp if class_w_anchor is not None else None)
 
     ppca_E, _, oof_logp_E, cap_mahal_E = _fit_oof_centered_ppca(
         e_u_tr,
@@ -1602,6 +2037,8 @@ def fit_dual_view_skill_slot(
         mahal_abs_slack=cfg.mahal_abs_slack,
         bg_var=bg_var_E,
         bg_var_eta=cfg.ppca_bg_var_eta,
+        bg_model=bg_model_E,
+        allow_small_n_relax=small_n_zero_wrap,
     )
     ppca_H, _, oof_logp_H, cap_mahal_H = _fit_oof_centered_ppca(
         h_view_tr,
@@ -1614,6 +2051,8 @@ def fit_dual_view_skill_slot(
         mahal_abs_slack=cfg.mahal_abs_slack,
         bg_var=bg_var_H,
         bg_var_eta=cfg.ppca_bg_var_eta,
+        bg_model=bg_model_H,
+        allow_small_n_relax=small_n_zero_wrap,
     )
 
     mu_sE = float(np.mean(loo_sE))
@@ -1621,13 +2060,23 @@ def fit_dual_view_skill_slot(
     mu_sH = float(np.mean(loo_sH))
     std_sH = max(float(np.std(loo_sH)), cfg.std_floor)
 
-    floor_E = max(0.0, _conformal_lower_quantile(loo_sE, cfg.envelope_q) - cfg.slack_e)
-    floor_H = max(0.0, _conformal_lower_quantile(loo_sH, cfg.envelope_q) - cfg.slack_h)
+    raw_floor_E = max(0.0, _slot_gate_lower(loo_sE, cfg.envelope_q) - cfg.slack_e)
+    raw_floor_H = max(0.0, _slot_gate_lower(loo_sH, cfg.envelope_q) - cfg.slack_h)
+    if small_n_zero_wrap:
+        floor_E = max(0.0, _slot_gate_lower(loo_sE, cfg.envelope_q, small_n_relax=True, max_extra_drop=0.10) - cfg.slack_e)
+        floor_H = max(0.0, _slot_gate_lower(loo_sH, cfg.envelope_q, small_n_relax=True, max_extra_drop=0.10) - cfg.slack_h)
+    else:
+        floor_E = raw_floor_E
+        floor_H = raw_floor_H
 
     loo_zE = (loo_sE - mu_sE) / std_sE
     loo_zH = (loo_sH - mu_sH) / std_sH
     loo_z_joint = cfg.weight_z_e * loo_zE + cfg.weight_z_h * loo_zH
-    z_floor = _conformal_lower_quantile(loo_z_joint, cfg.q_route) - cfg.slack_z
+    z_floor = (
+        _slot_gate_lower(loo_z_joint, cfg.q_route, small_n_relax=True, max_extra_drop=0.50) - cfg.slack_z
+        if small_n_zero_wrap
+        else _slot_gate_lower(loo_z_joint, cfg.q_route) - cfg.slack_z
+    )
 
     alpha_vmf = float(cfg.vmf_mix_alpha)
     if class_w_anchor is not None:
@@ -1643,6 +2092,10 @@ def fit_dual_view_skill_slot(
             + cfg.centroid_weight * (class_w_anchor.E_cw_fp16 @ mu_E)
         )
         cw_max_E = float(np.max(cw_e_sims))
+        if small_n_zero_wrap:
+            # Never relax small-n floor_E below Class-W null ceiling!
+            cw_e_q98 = float(np.quantile(cw_e_sims, 0.98))
+            floor_E = max(floor_E, min(raw_floor_E, cw_e_q98 + 0.04))
     else:
         oof_llr_E = alpha_vmf * loo_vmf_E + (1.0 - alpha_vmf) * oof_logp_E
         oof_llr_H = alpha_vmf * loo_vmf_H + (1.0 - alpha_vmf) * oof_logp_H
@@ -1650,14 +2103,6 @@ def fit_dual_view_skill_slot(
         cw_bg_offset_H = 0.0
         cw_max_E = 0.30
     cw_max_pay_E = cw_max_E
-
-    skeleton = fit_own_route_prompt_skeleton(
-        texts_train,
-        df_threshold=cfg.wrapper_df_threshold,
-        min_payload_tokens=cfg.min_payload_tokens,
-        min_split_tokens=cfg.min_split_span_tokens,
-        include_safety_vocab=(lane_enum == SkillLane.SAFETY),
-    )
 
     proto_sketch: Optional[np.ndarray] = None
     mu_sketch: Optional[np.ndarray] = None
@@ -1693,7 +2138,7 @@ def fit_dual_view_skill_slot(
         )
         if skeleton.has_variable_payload:
             oof_sketch_sim = loo_vmf_sk
-        floor_pay_sketch = _conformal_lower_quantile(loo_sk, cfg.q_route) - cfg.slack_pay_sketch
+        floor_pay_sketch = _slot_gate_lower(loo_sk, cfg.q_route) - cfg.slack_pay_sketch
 
         span_mins_sk: List[float] = []
         for raw_t in texts_train:
@@ -1707,7 +2152,7 @@ def fit_dual_view_skill_slot(
                 )
                 span_mins_sk.append(float(np.min(vals_h)))
         if len(span_mins_sk) >= 4:
-            q_span_sk = _conformal_lower_quantile(np.asarray(span_mins_sk), cfg.q_route)
+            q_span_sk = _slot_gate_lower(np.asarray(span_mins_sk), cfg.q_route)
             eff_slack_sk = min(cfg.slack_span_sketch, 0.25 * max(q_span_sk, 0.0))
             floor_span_sketch = q_span_sk - eff_slack_sk
         else:
@@ -1718,7 +2163,7 @@ def fit_dual_view_skill_slot(
                 cfg.medoid_weight * np.max(class_w_anchor.sketch_cw_fp16 @ proto_sketch.T, axis=1)
                 + cfg.centroid_weight * (class_w_anchor.sketch_cw_fp16 @ mu_sketch)
             )
-            cw_max_sketch = float(_conformal_upper_quantile(cw_sk_sims, 1.0 - cfg.classw_null_quantile))
+            cw_max_sketch = float(_slot_gate_upper(cw_sk_sims, 1.0 - cfg.classw_null_quantile))
             cw_sk_q90 = float(np.quantile(cw_sk_sims, 0.90))
             cw_sk_q98 = float(np.quantile(cw_sk_sims, 0.98))
             if len(span_mins_sk) >= 4:
@@ -1756,12 +2201,13 @@ def fit_dual_view_skill_slot(
                 mahal_abs_slack=cfg.mahal_abs_slack,
                 bg_var=bg_var_E,
                 bg_var_eta=cfg.ppca_bg_var_eta,
+                bg_model=bg_model_E,
             )
             mu_sE_pay = float(np.mean(loo_sE_pay))
-            floor_pay_E = max(0.0, _conformal_lower_quantile(loo_sE_pay, cfg.q_route) - cfg.slack_pay_e)
+            floor_pay_E = max(0.0, _slot_gate_lower(loo_sE_pay, cfg.q_route) - cfg.slack_pay_e)
 
             oof_gaps = (loo_sE - mu_sE) - (loo_sE_pay - mu_sE_pay)
-            cap_wrap_gap = _conformal_upper_quantile(oof_gaps, cfg.envelope_q) + cfg.slack_wrap_gap
+            cap_wrap_gap = _slot_gate_upper(oof_gaps, cfg.envelope_q) + cfg.slack_wrap_gap
 
             if class_w_anchor is not None:
                 _, _, bg_pay_tr = class_w_anchor.ppca_E.score_mahal_and_logp_batch(resolved_e_pay)
@@ -1791,7 +2237,7 @@ def fit_dual_view_skill_slot(
                         + cfg.centroid_weight * (e_halves @ mu_E_pay)
                     )
                     min_pair_s = np.asarray([float(np.min(s_halves[a:b])) for a, b in half_ranges])
-                    q_span_e = _conformal_lower_quantile(min_pair_s, cfg.q_route)
+                    q_span_e = _slot_gate_lower(min_pair_s, cfg.q_route)
                     eff_slack_e = min(cfg.slack_span_e, 0.25 * max(q_span_e, 0.0))
                     floor_span_E = max(0.0, q_span_e - eff_slack_e)
                     if class_w_anchor is not None:
@@ -1828,10 +2274,19 @@ def fit_dual_view_skill_slot(
             cfg.centroid_weight,
             vmf_temp=cfg.vmf_temp_h,
         )
-        bg_var_Hm = (
-            class_w_anchor.ppca_H_mid.var_perp
-            if (class_w_anchor is not None and class_w_anchor.ppca_H_mid is not None)
+        bg_model_Hm = (
+            class_w_anchor.ppca_H_mid
+            if (use_white and class_w_anchor is not None and class_w_anchor.ppca_H_mid is not None)
             else None
+        )
+        bg_var_Hm = (
+            None
+            if bg_model_Hm is not None
+            else (
+                class_w_anchor.ppca_H_mid.var_perp
+                if (class_w_anchor is not None and class_w_anchor.ppca_H_mid is not None)
+                else None
+            )
         )
         ppca_H_mid, _, oof_lp_hm, _ = _fit_oof_centered_ppca(
             hm_u_tr,
@@ -1844,11 +2299,20 @@ def fit_dual_view_skill_slot(
             mahal_abs_slack=cfg.mahal_abs_slack,
             bg_var=bg_var_Hm,
             bg_var_eta=cfg.ppca_bg_var_eta,
+            bg_model=bg_model_Hm,
         )
         mu_sH_mid = float(np.mean(loo_sHm))
-        floor_H_mid = max(0.0, _conformal_lower_quantile(loo_sHm, cfg.q_route) - cfg.slack_h)
+        floor_H_mid = max(
+            0.0,
+            (
+                _slot_gate_lower(loo_sHm, cfg.q_route, small_n_relax=True, max_extra_drop=0.10)
+                if small_n_zero_wrap
+                else _slot_gate_lower(loo_sHm, cfg.q_route)
+            )
+            - cfg.slack_h,
+        )
         layer_gaps = np.abs((loo_sH - mu_sH) - (loo_sHm - mu_sH_mid))
-        cap_layer_gap = _conformal_upper_quantile(layer_gaps, cfg.envelope_q) + cfg.slack_layer_gap
+        cap_layer_gap = _slot_gate_upper(layer_gaps, cfg.envelope_q) + cfg.slack_layer_gap
         if class_w_anchor is not None and class_w_anchor.ppca_H_mid is not None:
             _, _, bg_hm = class_w_anchor.ppca_H_mid.score_mahal_and_logp_batch(hm_u_tr)
             oof_hmid_llr = alpha_vmf * loo_vmf_Hm + (1.0 - alpha_vmf) * (oof_lp_hm - bg_hm)
@@ -1868,7 +2332,20 @@ def fit_dual_view_skill_slot(
         tot_w += cfg.weight_llr_h_mid
     oof_joint_llr = oof_joint_llr / max(tot_w, 1e-12)
 
-    llr_oof_floor = _conformal_lower_quantile(oof_joint_llr, cfg.q_route) - cfg.conformal_llr_slack
+    raw_llr_oof_floor = _slot_gate_lower(oof_joint_llr, cfg.q_route) - cfg.conformal_llr_slack
+    llr_oof_floor = (
+        _slot_gate_lower(oof_joint_llr, cfg.q_route, small_n_relax=True, max_extra_drop=0.22) - cfg.conformal_llr_slack
+        if small_n_zero_wrap
+        else raw_llr_oof_floor
+    )
+    mu_oof_llr = float(np.mean(oof_joint_llr))
+    std_oof_llr = max(float(np.std(oof_joint_llr)), 0.05)
+    sorted_oof = np.sort(oof_joint_llr)
+    if sorted_oof.size > 64:
+        q_idx = np.linspace(0, sorted_oof.size - 1, 64).astype(np.int64)
+        oof_llr_sorted = tuple(round(float(v), 8) for v in sorted_oof[q_idx].tolist())
+    else:
+        oof_llr_sorted = tuple(round(float(v), 8) for v in sorted_oof.tolist())
 
     if class_w_anchor is not None:
         cw_vmf_E = _vmf_log_potential_batch(class_w_anchor.E_cw_fp16, p_E, cfg.vmf_temp_e)
@@ -1906,10 +2383,12 @@ def fit_dual_view_skill_slot(
             )
             cw_w += cfg.weight_llr_h_mid
         cw_joint = cw_joint / max(cw_w, 1e-12)
-        cw_null_hi = _conformal_upper_quantile(cw_joint, 1.0 - cfg.classw_null_quantile)
+        cw_null_hi = _slot_gate_upper(cw_joint, 1.0 - cfg.classw_null_quantile)
         oof_q10 = float(np.quantile(oof_joint_llr, 0.04))
         if cw_null_hi < oof_q10:
             llr_floor = max(llr_oof_floor, 0.5 * (cw_null_hi + llr_oof_floor))
+        elif small_n_zero_wrap:
+            llr_floor = max(llr_oof_floor, min(raw_llr_oof_floor, cw_null_hi + 0.04))
         else:
             llr_floor = llr_oof_floor
     else:
@@ -1925,11 +2404,11 @@ def fit_dual_view_skill_slot(
         mu_H_fp16=_as_readonly_fp16(mu_H),  # type: ignore[arg-type]
         sub_E_fp16=_as_readonly_fp16(sub_E),  # type: ignore[arg-type]
         sub_H_fp16=_as_readonly_fp16(sub_H),  # type: ignore[arg-type]
-        floor_E=float(round(floor_E, 10)),
-        floor_H=float(round(floor_H, 10)),
-        z_floor=float(round(z_floor, 10)),
-        floor_sub_E=float(round(floor_sub_E, 10)),
-        floor_sub_H=float(round(floor_sub_H, 10)),
+        floor_E=_round_bound_float(floor_E, 10),
+        floor_H=_round_bound_float(floor_H, 10),
+        z_floor=_round_bound_float(z_floor, 10),
+        floor_sub_E=_round_bound_float(floor_sub_E, 10),
+        floor_sub_H=_round_bound_float(floor_sub_H, 10),
         mu_sE=float(round(mu_sE, 10)),
         std_sE=float(round(std_sE, 10)),
         mu_sH=float(round(mu_sH, 10)),
@@ -1937,9 +2416,9 @@ def fit_dual_view_skill_slot(
         medoid_texts=medoid_texts,
         ppca_E=ppca_E,
         ppca_H=ppca_H,
-        cap_mahal_E=float(round(cap_mahal_E, 10)),
-        cap_mahal_H=float(round(cap_mahal_H, 10)),
-        llr_floor=float(round(llr_floor, 10)),
+        cap_mahal_E=_round_bound_float(cap_mahal_E, 10),
+        cap_mahal_H=_round_bound_float(cap_mahal_H, 10),
+        llr_floor=_round_bound_float(llr_floor, 10),
         cw_bg_offset_E=float(round(cw_bg_offset_E, 10)),
         cw_bg_offset_H=float(round(cw_bg_offset_H, 10)),
         cw_max_E=float(round(cw_max_E, 10)),
@@ -1947,26 +2426,29 @@ def fit_dual_view_skill_slot(
         prompt_skeleton=skeleton,
         proto_sketch_fp16=_as_readonly_fp16(proto_sketch),
         mu_sketch_fp16=_as_readonly_fp16(mu_sketch),
-        floor_pay_sketch=float(round(floor_pay_sketch, 10)),
-        floor_span_sketch=float(round(floor_span_sketch, 10)),
-        cw_max_sketch=float(round(cw_max_sketch, 10)),
+        floor_pay_sketch=_round_bound_float(floor_pay_sketch, 10),
+        floor_span_sketch=_round_bound_float(floor_span_sketch, 10),
+        cw_max_sketch=_round_bound_float(cw_max_sketch, 10),
         proto_E_pay_fp16=_as_readonly_fp16(proto_E_pay),
         mu_E_pay_fp16=_as_readonly_fp16(mu_E_pay),
         ppca_E_pay=ppca_E_pay,
-        floor_pay_E=float(round(floor_pay_E, 10)),
-        floor_span_E=float(round(floor_span_E, 10)),
+        floor_pay_E=_round_bound_float(floor_pay_E, 10),
+        floor_span_E=_round_bound_float(floor_span_E, 10),
         mu_sE_pay=float(round(mu_sE_pay, 10)),
-        cap_wrap_gap=float(round(cap_wrap_gap, 10)),
+        cap_wrap_gap=_round_bound_float(cap_wrap_gap, 10),
         cw_bg_offset_pay=float(round(cw_bg_offset_pay, 10)),
         proto_H_mid_fp16=_as_readonly_fp16(proto_H_mid),
         mu_H_mid_fp16=_as_readonly_fp16(mu_H_mid),
         ppca_H_mid=ppca_H_mid,
-        floor_H_mid=float(round(floor_H_mid, 10)),
+        floor_H_mid=_round_bound_float(floor_H_mid, 10),
         mu_sH_mid=float(round(mu_sH_mid, 10)),
-        cap_layer_gap=float(round(cap_layer_gap, 10)),
+        cap_layer_gap=_round_bound_float(cap_layer_gap, 10),
         medoid_weight=float(cfg.medoid_weight),
         centroid_weight=float(cfg.centroid_weight),
         calibrated_with_class_w_anchor=(class_w_anchor is not None),
+        mu_oof_llr=float(round(mu_oof_llr, 10)),
+        std_oof_llr=float(round(std_oof_llr, 10)),
+        oof_llr_sorted=oof_llr_sorted,
     )
 
 
@@ -2176,6 +2658,7 @@ class FrozenCodebookBucketIndex:
         root_centroid[0] = 1.0
         self.root = self._build_frozen_tree(depth_rem=self.depth, parent_c=root_centroid, rng=rng, level=0)
         self._skill_paths: Dict[str, List[_BucketTreeNode]] = {}
+        self._lock = threading.RLock()
         self.last_candidates_inspected: int = 0
         self.last_nodes_pruned: int = 0
 
@@ -2234,140 +2717,159 @@ class FrozenCodebookBucketIndex:
             raise ValueError(
                 f"FrozenCodebookBucketIndex expected proto_E_fp16 shape (K, {self.dim_e}), got {proto_e.shape}."
             )
-        vecs = np.vstack([proto_e, mu_e[None, :]])  # [K+1, dim_e]
-        proj = vecs @ self.proj_matrix.T             # [K+1, proj_dim]
-        par_norm_sq = np.sum(proj * proj, axis=1)
-        perp_norms = np.sqrt(np.maximum(0.0, 1.0 - par_norm_sq))
-        max_perp_s = float(np.max(perp_norms))
-        lo_s = np.min(proj, axis=0)
-        hi_s = np.max(proj, axis=0)
-        path = self._assign_path(mu_e)
-        thetas = [float(np.max(np.arccos(np.clip(vecs @ node.centroid, -1.0, 1.0)))) for node in path]
+        if not (np.all(np.isfinite(mu_e)) and np.all(np.isfinite(proto_e))):
+            raise ValueError(f"FrozenCodebookBucketIndex forbids non-finite vectors for {slot.skill_id!r}.")
+        if float(np.linalg.norm(mu_e)) <= 1e-8 or (proto_e.shape[0] > 0 and bool(np.any(np.linalg.norm(proto_e, axis=1) <= 1e-8))):
+            raise ValueError(
+                f"FrozenCodebookBucketIndex.enroll requires non-zero unit vectors for {slot.skill_id!r} (`B03-08`)."
+            )
+        with self._lock:
+            vecs = np.vstack([proto_e, mu_e[None, :]])  # [K+1, dim_e]
+            proj = vecs @ self.proj_matrix.T             # [K+1, proj_dim]
+            norms_sq = np.sum(vecs * vecs, axis=1)
+            vec_norms = np.sqrt(np.maximum(0.0, norms_sq))
+            par_norm_sq = np.sum(proj * proj, axis=1)
+            # Use actual stored vector norms (`VF-0309`) so FP16 norm drift > 1 never invalidates upper bounds!
+            perp_norms = np.sqrt(np.maximum(0.0, norms_sq - par_norm_sq))
+            max_perp_s = float(np.max(perp_norms)) + 1e-4
+            lo_s = np.min(proj, axis=0)
+            hi_s = np.max(proj, axis=0)
+            path = self._assign_path(mu_e)
+            unit_vecs = vecs / np.maximum(vec_norms[:, None], 1e-12)
+            max_v_norm = max(1.0, float(np.max(vec_norms)))
+            thetas = [float(np.max(np.arccos(np.clip(unit_vecs @ node.centroid, -1.0, 1.0)))) for node in path]
+            eff_floor = float(slot.floor_E) / max_v_norm
 
-        if slot.skill_id in self._skill_paths:
-            self.excise(slot.skill_id)
+            if slot.skill_id in self._skill_paths:
+                self.excise(slot.skill_id)
 
-        for node, theta_s in zip(path, thetas):
-            node.live_skills.add(slot.skill_id)
-            node.max_theta.insert(slot.skill_id, theta_s)
-            node.min_floor.insert(slot.skill_id, slot.floor_E)
-            node.max_perp.insert(slot.skill_id, max_perp_s)
-            for j in range(self.proj_dim):
-                node.box_lo[j].insert(slot.skill_id, float(lo_s[j]))
-                node.box_hi[j].insert(slot.skill_id, float(hi_s[j]))
+            for node, theta_s in zip(path, thetas):
+                node.live_skills.add(slot.skill_id)
+                node.max_theta.insert(slot.skill_id, theta_s)
+                node.min_floor.insert(slot.skill_id, eff_floor)
+                node.max_perp.insert(slot.skill_id, max_perp_s)
+                for j in range(self.proj_dim):
+                    node.box_lo[j].insert(slot.skill_id, float(lo_s[j]))
+                    node.box_hi[j].insert(slot.skill_id, float(hi_s[j]))
 
-        self._skill_paths[slot.skill_id] = path
-        return path[-1].node_id
+            self._skill_paths[slot.skill_id] = path
+            return path[-1].node_id
 
     def excise(self, skill_id: str) -> bool:
         """Exact O(depth * proj_dim) deletion from the frozen-codebook tree."""
-        path = self._skill_paths.pop(skill_id, None)
-        if path is None:
-            return False
-        for node in path:
-            node.live_skills.discard(skill_id)
-            node.max_theta.remove(skill_id)
-            node.min_floor.remove(skill_id)
-            node.max_perp.remove(skill_id)
-            for j in range(self.proj_dim):
-                node.box_lo[j].remove(skill_id)
-                node.box_hi[j].remove(skill_id)
-        return True
+        with self._lock:
+            path = self._skill_paths.pop(skill_id, None)
+            if path is None:
+                return False
+            for node in path:
+                node.live_skills.discard(skill_id)
+                node.max_theta.remove(skill_id)
+                node.min_floor.remove(skill_id)
+                node.max_perp.remove(skill_id)
+                for j in range(self.proj_dim):
+                    node.box_lo[j].remove(skill_id)
+                    node.box_hi[j].remove(skill_id)
+            return True
 
     def query_candidates(self, e_unit: np.ndarray) -> List[str]:
         """Exact branch-and-bound candidate retrieval with 0 false negatives vs brute force."""
-        q_par = self.proj_matrix @ e_unit
-        q_perp = math.sqrt(max(0.0, 1.0 - float(np.dot(q_par, q_par))))
+        with self._lock:
+            q_par = self.proj_matrix @ e_unit
+            q_perp = math.sqrt(max(0.0, 1.0 - float(np.dot(q_par, q_par))))
 
-        candidates: List[str] = []
-        pruned = 0
+            candidates: List[str] = []
+            pruned = 0
 
-        def _can_prune(node: _BucketTreeNode) -> bool:
-            if not node.live_skills:
-                return True
-            min_f = node.min_floor.value()
-            if min_f is None:
-                return True
-            # Bound 1: Spherical cone triangle inequality on frozen node centroid
-            if node.depth > 0:
-                m_th = node.max_theta.value()
-                if m_th is not None:
-                    q_th = math.acos(max(-1.0, min(1.0, float(np.dot(e_unit, node.centroid)))))
-                    cone_ub = math.cos(max(0.0, q_th - m_th))
-                    if cone_ub < min_f - 1e-7:
-                        return True
-            # Bound 2: Exact orthonormal-projected AABB + perpendicular Cauchy-Schwarz bound
-            m_perp = node.max_perp.value()
-            if m_perp is not None:
-                box_ub = q_perp * m_perp
-                for j in range(self.proj_dim):
-                    qj = float(q_par[j])
-                    lo_j = node.box_lo[j].value()
-                    hi_j = node.box_hi[j].value()
-                    if lo_j is None or hi_j is None:
-                        return True
-                    box_ub += qj * hi_j if qj >= 0.0 else qj * lo_j
-                if box_ub < min_f - 1e-7:
+            def _can_prune(node: _BucketTreeNode) -> bool:
+                if not node.live_skills:
                     return True
-            return False
+                min_f = node.min_floor.value()
+                if min_f is None:
+                    return True
+                if node.depth > 0:
+                    m_th = node.max_theta.value()
+                    if m_th is not None:
+                        q_th = math.acos(max(-1.0, min(1.0, float(np.dot(e_unit, node.centroid)))))
+                        cone_ub = math.cos(max(0.0, q_th - m_th))
+                        if cone_ub < min_f - 1e-4:
+                            return True
+                m_perp = node.max_perp.value()
+                if m_perp is not None:
+                    box_ub = q_perp * m_perp
+                    for j in range(self.proj_dim):
+                        qj = float(q_par[j])
+                        lo_j = node.box_lo[j].value()
+                        hi_j = node.box_hi[j].value()
+                        if lo_j is None or hi_j is None:
+                            return True
+                        box_ub += qj * hi_j if qj >= 0.0 else qj * lo_j
+                    if box_ub < min_f - 1e-4:
+                        return True
+                return False
 
-        def _dfs(node: _BucketTreeNode) -> None:
-            nonlocal pruned
-            if _can_prune(node):
-                if node.live_skills:
-                    pruned += 1
-                return
-            if not node.children:
-                candidates.extend(sorted(node.live_skills))
-                return
-            # Visit children in deterministic highest-centroid-similarity order
-            scored_children = sorted(
-                ((float(np.dot(e_unit, ch.centroid)), ch.node_id, ch) for ch in node.children if ch.live_skills),
-                key=lambda t: (-t[0], t[1]),
-            )
-            for _, _, ch in scored_children:
-                _dfs(ch)
+            def _dfs(node: _BucketTreeNode) -> None:
+                nonlocal pruned
+                if _can_prune(node):
+                    if node.live_skills:
+                        pruned += 1
+                    return
+                if not node.children:
+                    candidates.extend(sorted(node.live_skills))
+                    return
+                scored_children = sorted(
+                    ((float(np.dot(e_unit, ch.centroid)), ch.node_id, ch) for ch in node.children if ch.live_skills),
+                    key=lambda t: (-t[0], t[1]),
+                )
+                for _, _, ch in scored_children:
+                    _dfs(ch)
 
-        _dfs(self.root)
-        candidates.sort()
-        self.last_candidates_inspected = len(candidates)
-        self.last_nodes_pruned = pruned
-        return candidates
+            _dfs(self.root)
+            candidates.sort()
+            self.last_candidates_inspected = len(candidates)
+            self.last_nodes_pruned = pruned
+            return candidates
 
     def canonical_digest(self) -> str:
         """Canonical SHA-256 of surviving bucket memberships and exact node bounds (Hot == Cold!)."""
-        non_empty = []
-        for node in self._nodes:
-            if not node.live_skills:
-                continue
-            non_empty.append(
-                {
-                    "node_id": node.node_id,
-                    "live_skills": sorted(node.live_skills),
-                    "max_theta": round(float(node.max_theta.value() or 0.0), 10),
-                    "min_floor": round(float(node.min_floor.value() or 0.0), 10),
-                    "max_perp": round(float(node.max_perp.value() or 0.0), 10),
-                }
+        with self._lock:
+            non_empty = []
+            for node in self._nodes:
+                if not node.live_skills:
+                    continue
+                non_empty.append(
+                    {
+                        "node_id": node.node_id,
+                        "live_skills": sorted(node.live_skills),
+                        "max_theta": round(float(node.max_theta.value() or 0.0), 10),
+                        "min_floor": round(float(node.min_floor.value() or 0.0), 10),
+                        "max_perp": round(float(node.max_perp.value() or 0.0), 10),
+                    }
+                )
+            return sha256_bytes(
+                canonical_json_bytes(
+                    {
+                        "dim_e": self.dim_e,
+                        "branching": self.branching,
+                        "depth": self.depth,
+                        "proj_dim": self.proj_dim,
+                        "seed": self.seed,
+                        "nodes": non_empty,
+                    }
+                )
             )
-        return sha256_bytes(
-            canonical_json_bytes(
-                {
-                    "dim_e": self.dim_e,
-                    "branching": self.branching,
-                    "depth": self.depth,
-                    "proj_dim": self.proj_dim,
-                    "seed": self.seed,
-                    "nodes": non_empty,
-                }
-            )
-        )
 
     def __getstate__(self) -> Dict[str, Any]:
-        st = dict(self.__dict__)
-        st["_skill_paths"] = {sid: self._skill_paths[sid] for sid in sorted(self._skill_paths)}
-        st["last_candidates_inspected"] = 0
-        st["last_nodes_pruned"] = 0
-        return st
+        with self._lock:
+            st = dict(self.__dict__)
+            st.pop("_lock", None)
+            st["_skill_paths"] = {sid: self._skill_paths[sid] for sid in sorted(self._skill_paths)}
+            st["last_candidates_inspected"] = 0
+            st["last_nodes_pruned"] = 0
+            return st
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._lock = threading.RLock()
 
 
 class HierarchicalPQCodebookIndex:
@@ -2402,7 +2904,7 @@ class HierarchicalPQCodebookIndex:
         probe_l2: int = 3,
         probe_l3: int = 3,
         stage1_proj_dim: int = 64,
-        exact_small_k: int = 64,
+        exact_small_k: int = 16384,
         medoid_weight: float = 0.55,
         seed: int = 20261210,
         class_w_embeddings: Optional[np.ndarray] = None,
@@ -2453,11 +2955,23 @@ class HierarchicalPQCodebookIndex:
         self._mu_perp_f32 = np.zeros(cap0, dtype=np.float32)
         self._rad_margin_f32 = np.zeros(cap0, dtype=np.float32)
         self._floor_f32 = np.zeros(cap0, dtype=np.float32)
+        # Pillar 2.5: Full-dim contiguous FP32 centroids + compact 1-byte/elem INT8 prototypes
+        # with exact Cauchy-Schwarz quantization error bound (`100%` recall on anisotropic cones!)
+        self._mu_full_f32 = np.zeros((cap0, self.dim_e), dtype=np.float32)
+        self._proto_k_cap: int = 8
+        self._q_proto_i8 = np.zeros((cap0, self._proto_k_cap, self.dim_e), dtype=np.int8)
+        self._proto_counts = np.zeros(cap0, dtype=np.int16)
+        self._proto_eps_f32 = np.zeros(cap0, dtype=np.float32)
+        self._w_med_f32 = np.full(cap0, np.float32(self.medoid_weight), dtype=np.float32)
+        self._w_cent_f32 = np.full(cap0, np.float32(1.0 - self.medoid_weight), dtype=np.float32)
         self._row_to_id: List[Optional[str]] = [None] * cap0
         self._id_to_row: Dict[str, int] = {}
         self._free_rows: List[int] = []
         self._high_row: int = 0
         self._skill_leaves: Dict[str, Tuple[int, ...]] = {}
+        self._skill_leaf_terms: Dict[str, int] = {}
+        self._leaf_multiset_sum: int = 0
+        self.last_query_path: str = ""
         self._nullspace_rows: Set[int] = set()
         eff_block_dim = min(three_s, self.dim_e)
         self._nullspace_energy_thresh: float = (
@@ -2466,6 +2980,7 @@ class HierarchicalPQCodebookIndex:
 
         self._seen_stamp = np.zeros(cap0, dtype=np.int32)
         self._stamp_clock: int = 0
+        self._lock = threading.RLock()
         self.last_pq_candidates: int = 0
         self.last_candidates_inspected: int = 0
         self.last_nodes_pruned: int = 0
@@ -2480,8 +2995,30 @@ class HierarchicalPQCodebookIndex:
         self._mu_perp_f32 = np.pad(self._mu_perp_f32, (0, old_cap))
         self._rad_margin_f32 = np.pad(self._rad_margin_f32, (0, old_cap))
         self._floor_f32 = np.pad(self._floor_f32, (0, old_cap))
+        new_mu_full = np.zeros((new_cap, self.dim_e), dtype=np.float32)
+        new_mu_full[:old_cap] = self._mu_full_f32
+        self._mu_full_f32 = new_mu_full
+        new_qp = np.zeros((new_cap, self._proto_k_cap, self.dim_e), dtype=np.int8)
+        new_qp[:old_cap] = self._q_proto_i8
+        self._q_proto_i8 = new_qp
+        self._proto_counts = np.pad(self._proto_counts, (0, old_cap))
+        self._proto_eps_f32 = np.pad(self._proto_eps_f32, (0, old_cap))
+        self._w_med_f32 = np.pad(self._w_med_f32, (0, old_cap), constant_values=np.float32(self.medoid_weight))
+        self._w_cent_f32 = np.pad(self._w_cent_f32, (0, old_cap), constant_values=np.float32(1.0 - self.medoid_weight))
         self._seen_stamp = np.pad(self._seen_stamp, (0, old_cap))
         self._row_to_id.extend([None] * old_cap)
+
+    def _ensure_proto_k_cap(self, needed_k: int) -> None:
+        if needed_k <= self._proto_k_cap:
+            return
+        new_k = self._proto_k_cap
+        while new_k < needed_k:
+            new_k *= 2
+        cap = self._q_proto_i8.shape[0]
+        new_qp = np.zeros((cap, new_k, self.dim_e), dtype=np.int8)
+        new_qp[:, : self._proto_k_cap, :] = self._q_proto_i8
+        self._q_proto_i8 = new_qp
+        self._proto_k_cap = new_k
 
     def _shrink_capacity(self) -> None:
         cur_cap = self._mu_s1_f32.shape[0]
@@ -2495,6 +3032,12 @@ class HierarchicalPQCodebookIndex:
         self._mu_perp_f32 = self._mu_perp_f32[:new_cap].copy()
         self._rad_margin_f32 = self._rad_margin_f32[:new_cap].copy()
         self._floor_f32 = self._floor_f32[:new_cap].copy()
+        self._mu_full_f32 = np.ascontiguousarray(self._mu_full_f32[:new_cap].copy(), dtype=np.float32)
+        self._q_proto_i8 = np.ascontiguousarray(self._q_proto_i8[:new_cap].copy(), dtype=np.int8)
+        self._proto_counts = self._proto_counts[:new_cap].copy()
+        self._proto_eps_f32 = self._proto_eps_f32[:new_cap].copy()
+        self._w_med_f32 = self._w_med_f32[:new_cap].copy()
+        self._w_cent_f32 = self._w_cent_f32[:new_cap].copy()
         self._seen_stamp = self._seen_stamp[:new_cap].copy()
         self._row_to_id = self._row_to_id[:new_cap]
 
@@ -2581,120 +3124,214 @@ class HierarchicalPQCodebookIndex:
         floor_val = float(slot.floor_E)
         if not math.isfinite(floor_val):
             raise ValueError(f"Non-finite floor_E ({floor_val!r}) forbidden in HierarchicalPQCodebookIndex.enroll.")
+        # If a slot has a de-framed payload view (`proto_E_pay_fp16`), keep Stage-1 sound for
+        # stripped-template payload queries while preserving 100% tight pruning when absent.
+        has_payload_view = False
+        if (
+            slot.proto_E_pay_fp16 is not None
+            and slot.mu_E_pay_fp16 is not None
+            and slot.prompt_skeleton.has_variable_payload
+            and math.isfinite(float(slot.floor_pay_E))
+            and float(slot.floor_pay_E) > 0.0
+        ):
+            floor_val = min(floor_val, float(slot.floor_pay_E))
+            pay_p64 = np.asarray(slot.proto_E_pay_fp16, dtype=np.float64)
+            pay_m64 = np.asarray(slot.mu_E_pay_fp16, dtype=np.float64)
+            if pay_p64.ndim == 2 and pay_p64.shape[1] == self.dim_e and np.all(np.isfinite(pay_p64)):
+                protos64 = np.vstack([protos64, pay_p64, pay_m64[None, :]])
+                has_payload_view = True
 
+        mu64_raw = mu64
         mu64 = mu64 / mu_norm
-        mu32 = mu64.astype(np.float32)
+        mu32 = mu64_raw.astype(np.float32)
+        protos_raw64 = protos64
         if protos64.shape[0] > 0:
             protos64 = protos64 / np.linalg.norm(protos64, axis=1, keepdims=True)
-        diffs = protos64 - mu64[None, :]
-        max_delta = float(np.max(np.linalg.norm(diffs, axis=1))) if protos64.shape[0] > 0 else 0.0
+        w_med_slot = float(getattr(slot, "medoid_weight", self.medoid_weight))
+        w_cent_slot = float(getattr(slot, "centroid_weight", 1.0 - w_med_slot))
+        if not (math.isfinite(w_med_slot) and math.isfinite(w_cent_slot)):
+            raise ValueError(f"Non-finite convex weights ({w_med_slot!r}, {w_cent_slot!r}) forbidden in HierarchicalPQCodebookIndex.enroll.")
+        # Preflight combined prototype count against int16 storage BEFORE mutating any index rows (`W02-A10-R2-F11`)!
+        kp = int(protos_raw64.shape[0])
+        if kp > 32767:
+            raise ValueError(
+                f"HierarchicalPQCodebookIndex.enroll prototype count {kp} exceeds int16 limit 32767 (`W02-A10-R2-F11`)."
+            )
+        diffs = protos_raw64 - mu64_raw[None, :]
+        max_delta = float(np.max(np.linalg.norm(diffs, axis=1))) if protos_raw64.shape[0] > 0 else 0.0
 
-        mu_proj = self.stage1_proj_f32 @ mu32
-        mu_norm_sq = float(np.dot(mu32, mu32))
+        # Exact INT8 prototype quantization + certified Cauchy-Schwarz error norm `max_k ||p_k - q_k/127||_2`
+        if kp > 0:
+            qp_i8 = np.rint(np.clip(protos_raw64 * 127.0, -127.0, 127.0)).astype(np.int8)
+            q_err = protos_raw64 - (qp_i8.astype(np.float64) * (1.0 / 127.0))
+            proto_eps = float(np.max(np.linalg.norm(q_err, axis=1))) + 2e-4
+        else:
+            qp_i8 = np.zeros((0, self.dim_e), dtype=np.int8)
+            proto_eps = 0.0
+
+        mu_proj = self.stage1_proj_f32 @ (mu64.astype(np.float32))
+        mu_norm_sq = float(np.dot(mu64.astype(np.float32), mu64.astype(np.float32)))
         par_sq = min(mu_norm_sq, float(np.dot(mu_proj, mu_proj)))
         mu_perp_val = math.sqrt(max(0.0, mu_norm_sq - par_sq))
-        rad_margin_val = float(self.medoid_weight * max_delta + 5e-4)
+        # Exact Cauchy-Schwarz outward margin (`VF-0026`/`VF-0310`):
+        #   s_E(q) = (w_med + w_cent)(mu . q) + w_med * max_k ((p_k - mu) . q)
+        #         <= (mu . q) + |w_med| * max_delta + |w_med + w_cent - 1| * ||mu|| + fp32_slack
+        # When a payload view is folded in, `w_eff = max(|w_med|, 1.0)` covers full-weight payload protos.
+        w_delta_eff = max(abs(w_med_slot), 1.0) if has_payload_view else abs(w_med_slot)
+        fp32_dot_slack = max(1e-4, 4.0 * float(self.dim_e) * 1.1920929e-7)
+        rad_margin_val = float(
+            w_delta_eff * max_delta + abs(w_med_slot + w_cent_slot - 1.0) * max(mu_norm, 1.0) + fp32_dot_slack
+        )
 
         is_nullspace = False
         if self._nullspace_energy_thresh > 0.0:
-            z_mu = (self.proj_all_f32 @ mu32).reshape(self.n_trees, 3, self.sub_dim)
+            z_mu = (self.proj_all_f32 @ (mu64.astype(np.float32))).reshape(self.n_trees, 3, self.sub_dim)
             mean_tree_energy = float(np.mean(np.sum(z_mu * z_mu, axis=(1, 2))))
             is_nullspace = mean_tree_energy < self._nullspace_energy_thresh
 
-        leaf_set: Set[int] = set(self._encode_vector_leaves(mu32, m1=2, m2=2, m3=1))
+        leaf_set: Set[int] = set(self._encode_vector_leaves(mu64.astype(np.float32), m1=2, m2=2, m3=1))
         for k in range(protos64.shape[0]):
             leaf_set.update(self._encode_vector_leaves(protos64[k].astype(np.float32), m1=1, m2=1, m3=1))
         sorted_leaves = tuple(sorted(leaf_set))
 
-        if slot.skill_id in self._id_to_row:
-            self.excise(slot.skill_id)
+        with self._lock:
+            if slot.skill_id in self._id_to_row:
+                self.excise(slot.skill_id)
 
-        row = self._alloc_row(slot.skill_id)
-        self._mu_s1_f32[row] = mu_proj
-        self._mu_perp_f32[row] = mu_perp_val
-        self._rad_margin_f32[row] = rad_margin_val
-        self._floor_f32[row] = floor_val
-        if is_nullspace:
-            self._nullspace_rows.add(row)
+            self._ensure_proto_k_cap(max(1, kp))
+            row = self._alloc_row(slot.skill_id)
+            self._mu_s1_f32[row] = mu_proj
+            self._mu_perp_f32[row] = mu_perp_val
+            self._rad_margin_f32[row] = rad_margin_val
+            self._floor_f32[row] = floor_val
+            self._mu_full_f32[row] = mu32
+            self._q_proto_i8[row].fill(0)
+            if kp > 0:
+                self._q_proto_i8[row, :kp, :] = qp_i8
+            self._proto_counts[row] = kp
+            self._proto_eps_f32[row] = proto_eps
+            self._w_med_f32[row] = np.float32(w_med_slot)
+            self._w_cent_f32[row] = np.float32(w_cent_slot)
+            if is_nullspace:
+                self._nullspace_rows.add(row)
 
-        s1 = self.l1_stride
-        s2 = self.l2_stride
-        lpt = self.leaves_per_tree
-        leaf_sets = self._leaf_sets
-        for lid in sorted_leaves:
-            b = leaf_sets.get(lid)
-            if b is None:
-                b = set()
-                leaf_sets[lid] = b
-            b.add(row)
-            f = lid // lpt
-            rem = lid % lpt
-            c1 = rem // s1
-            c2 = (rem % s1) // s2
-            self._l1_counts[f, c1] += 1
-            self._l2_counts[f, c1, c2] += 1
-        self._skill_leaves[slot.skill_id] = sorted_leaves
-        return sorted_leaves[0]
+            s1 = self.l1_stride
+            s2 = self.l2_stride
+            lpt = self.leaves_per_tree
+            leaf_sets = self._leaf_sets
+            for lid in sorted_leaves:
+                b = leaf_sets.get(lid)
+                if b is None:
+                    b = set()
+                    leaf_sets[lid] = b
+                b.add(row)
+                f = lid // lpt
+                rem = lid % lpt
+                c1 = rem // s1
+                c2 = (rem % s1) // s2
+                self._l1_counts[f, c1] += 1
+                self._l2_counts[f, c1, c2] += 1
+            self._skill_leaves[slot.skill_id] = sorted_leaves
+            # Commit BOTH PQ leaves AND exact_scan serving state into the O(1) commutative multiset hash (`W09-A58-R2-F02`)!
+            term = int.from_bytes(
+                hashlib.sha256(
+                    canonical_json_bytes(
+                        {
+                            "sid": slot.skill_id,
+                            "leaves": list(sorted_leaves),
+                            "ns": is_nullspace,
+                            "mu32_sha": sha256_array(mu32, normalize_signed_zero=True),
+                            "qp_sha": sha256_array(qp_i8),
+                            "kp": int(kp),
+                            "rad": float(np.float32(rad_margin_val)),
+                            "floor": float(np.float32(floor_val)),
+                            "peps": float(np.float32(proto_eps)),
+                            "wm": float(np.float32(w_med_slot)),
+                            "wc": float(np.float32(w_cent_slot)),
+                        }
+                    )
+                ).digest(),
+                "big",
+            )
+            self._skill_leaf_terms[slot.skill_id] = term
+            self._leaf_multiset_sum = (self._leaf_multiset_sum + term) & ((1 << 256) - 1)
+            return sorted_leaves[0]
 
     def excise(self, skill_id: str) -> bool:
         """Exact `O(n_trees * k_prototypes)` swap-with-last deletion with `0` residue (`DelSHA == 0`)."""
-        row = self._id_to_row.pop(skill_id, None)
-        if row is None:
-            return False
-        self._nullspace_rows.discard(row)
-        leaves = self._skill_leaves.pop(skill_id, ())
-        s1 = self.l1_stride
-        s2 = self.l2_stride
-        lpt = self.leaves_per_tree
-        leaf_sets = self._leaf_sets
-        for lid in leaves:
-            b = leaf_sets.get(lid)
-            if b is not None:
-                b.discard(row)
-                if not b:
-                    del leaf_sets[lid]
-            f = lid // lpt
-            rem = lid % lpt
-            c1 = rem // s1
-            c2 = (rem % s1) // s2
-            self._l1_counts[f, c1] -= 1
-            self._l2_counts[f, c1, c2] -= 1
+        with self._lock:
+            row = self._id_to_row.pop(skill_id, None)
+            if row is None:
+                return False
+            self._nullspace_rows.discard(row)
+            old_term = self._skill_leaf_terms.pop(skill_id, None)
+            if old_term is not None:
+                self._leaf_multiset_sum = (self._leaf_multiset_sum - old_term) & ((1 << 256) - 1)
+            leaves = self._skill_leaves.pop(skill_id, ())
+            s1 = self.l1_stride
+            s2 = self.l2_stride
+            lpt = self.leaves_per_tree
+            leaf_sets = self._leaf_sets
+            for lid in leaves:
+                b = leaf_sets.get(lid)
+                if b is not None:
+                    b.discard(row)
+                    if not b:
+                        del leaf_sets[lid]
+                f = lid // lpt
+                rem = lid % lpt
+                c1 = rem // s1
+                c2 = (rem % s1) // s2
+                self._l1_counts[f, c1] -= 1
+                self._l2_counts[f, c1, c2] -= 1
 
-        # Swap-with-last compaction so `_high_row == len(_id_to_row)` and `_free_rows == []` always!
-        last_row = self._high_row - 1
-        if row != last_row and last_row >= 0:
-            mover_id = self._row_to_id[last_row]
-            self._mu_s1_f32[row] = self._mu_s1_f32[last_row]
-            self._mu_perp_f32[row] = self._mu_perp_f32[last_row]
-            self._rad_margin_f32[row] = self._rad_margin_f32[last_row]
-            self._floor_f32[row] = self._floor_f32[last_row]
-            self._row_to_id[row] = mover_id
-            if last_row in self._nullspace_rows:
+            # Swap-with-last compaction so `_high_row == len(_id_to_row)` and `_free_rows == []` always!
+            last_row = self._high_row - 1
+            if row != last_row and last_row >= 0:
+                mover_id = self._row_to_id[last_row]
+                self._mu_s1_f32[row] = self._mu_s1_f32[last_row]
+                self._mu_perp_f32[row] = self._mu_perp_f32[last_row]
+                self._rad_margin_f32[row] = self._rad_margin_f32[last_row]
+                self._floor_f32[row] = self._floor_f32[last_row]
+                self._mu_full_f32[row] = self._mu_full_f32[last_row]
+                self._q_proto_i8[row] = self._q_proto_i8[last_row]
+                self._proto_counts[row] = self._proto_counts[last_row]
+                self._proto_eps_f32[row] = self._proto_eps_f32[last_row]
+                self._w_med_f32[row] = self._w_med_f32[last_row]
+                self._w_cent_f32[row] = self._w_cent_f32[last_row]
+                self._row_to_id[row] = mover_id
+                if last_row in self._nullspace_rows:
+                    self._nullspace_rows.discard(last_row)
+                    self._nullspace_rows.add(row)
+                if mover_id is not None:
+                    self._id_to_row[mover_id] = row
+                    for mlid in self._skill_leaves.get(mover_id, ()):
+                        mb = leaf_sets.get(mlid)
+                        if mb is not None:
+                            mb.discard(last_row)
+                            mb.add(row)
+            if last_row >= 0:
                 self._nullspace_rows.discard(last_row)
-                self._nullspace_rows.add(row)
-            if mover_id is not None:
-                self._id_to_row[mover_id] = row
-                for mlid in self._skill_leaves.get(mover_id, ()):
-                    mb = leaf_sets.get(mlid)
-                    if mb is not None:
-                        mb.discard(last_row)
-                        mb.add(row)
-        if last_row >= 0:
-            self._nullspace_rows.discard(last_row)
-            self._row_to_id[last_row] = None
-            self._mu_s1_f32[last_row].fill(0.0)
-            self._mu_perp_f32[last_row] = 0.0
-            self._rad_margin_f32[last_row] = 0.0
-            self._floor_f32[last_row] = 0.0
-            self._seen_stamp[last_row] = 0
-            self._high_row = last_row
+                self._row_to_id[last_row] = None
+                self._mu_s1_f32[last_row].fill(0.0)
+                self._mu_perp_f32[last_row] = 0.0
+                self._rad_margin_f32[last_row] = 0.0
+                self._floor_f32[last_row] = 0.0
+                self._mu_full_f32[last_row].fill(0.0)
+                self._q_proto_i8[last_row].fill(0)
+                self._proto_counts[last_row] = 0
+                self._proto_eps_f32[last_row] = 0.0
+                self._w_med_f32[last_row] = np.float32(self.medoid_weight)
+                self._w_cent_f32[last_row] = np.float32(1.0 - self.medoid_weight)
+                self._seen_stamp[last_row] = 0
+                self._high_row = last_row
 
-        self._free_rows.clear()
-        if self._high_row == 0:
-            self._seen_stamp.fill(0)
-            self._stamp_clock = 0
-        self._shrink_capacity()
-        return True
+            self._free_rows.clear()
+            if self._high_row == 0:
+                self._seen_stamp.fill(0)
+                self._stamp_clock = 0
+            self._shrink_capacity()
+            return True
 
     def __getstate__(self) -> Dict[str, Any]:
         """Serialize in canonical sorted skill_id row order with zero query-stamp or capacity residue."""
@@ -2703,13 +3340,24 @@ class HierarchicalPQCodebookIndex:
         cap = 256
         while cap < n:
             cap *= 2
+        max_kp = max([8] + [int(self._proto_counts[self._id_to_row[s]]) for s in sorted_ids])
+        k_cap = 8
+        while k_cap < max_kp:
+            k_cap *= 2
         mu_s1 = np.zeros((cap, self.stage1_dim), dtype=np.float32)
         mu_perp = np.zeros(cap, dtype=np.float32)
         rad_margin = np.zeros(cap, dtype=np.float32)
         floor_arr = np.zeros(cap, dtype=np.float32)
+        mu_full = np.zeros((cap, self.dim_e), dtype=np.float32)
+        q_proto = np.zeros((cap, k_cap, self.dim_e), dtype=np.int8)
+        p_counts = np.zeros(cap, dtype=np.int16)
+        p_eps = np.zeros(cap, dtype=np.float32)
+        w_med = np.full(cap, np.float32(self.medoid_weight), dtype=np.float32)
+        w_cent = np.full(cap, np.float32(1.0 - self.medoid_weight), dtype=np.float32)
         row_to_id: List[Optional[str]] = [None] * cap
         id_to_row: Dict[str, int] = {}
         skill_leaves: Dict[str, Tuple[int, ...]] = {}
+        skill_terms: Dict[str, int] = {}
         leaf_sets: Dict[int, Set[int]] = {}
         nullspace_rows: Set[int] = set()
         for new_r, sid in enumerate(sorted_ids):
@@ -2718,24 +3366,42 @@ class HierarchicalPQCodebookIndex:
             mu_perp[new_r] = self._mu_perp_f32[old_r]
             rad_margin[new_r] = self._rad_margin_f32[old_r]
             floor_arr[new_r] = self._floor_f32[old_r]
+            mu_full[new_r] = self._mu_full_f32[old_r]
+            kp = int(self._proto_counts[old_r])
+            if kp > 0:
+                q_proto[new_r, :kp, :] = self._q_proto_i8[old_r, :kp, :]
+            p_counts[new_r] = kp
+            p_eps[new_r] = self._proto_eps_f32[old_r]
+            w_med[new_r] = self._w_med_f32[old_r]
+            w_cent[new_r] = self._w_cent_f32[old_r]
             row_to_id[new_r] = sid
             id_to_row[sid] = new_r
             if old_r in self._nullspace_rows:
                 nullspace_rows.add(new_r)
             lvs = self._skill_leaves[sid]
             skill_leaves[sid] = lvs
+            skill_terms[sid] = self._skill_leaf_terms[sid]
             for lid in lvs:
                 leaf_sets.setdefault(lid, set()).add(new_r)
         st = dict(self.__dict__)
+        st.pop("_lock", None)
         st["_mu_s1_f32"] = mu_s1
         st["_mu_perp_f32"] = mu_perp
         st["_rad_margin_f32"] = rad_margin
         st["_floor_f32"] = floor_arr
+        st["_mu_full_f32"] = mu_full
+        st["_proto_k_cap"] = k_cap
+        st["_q_proto_i8"] = q_proto
+        st["_proto_counts"] = p_counts
+        st["_proto_eps_f32"] = p_eps
+        st["_w_med_f32"] = w_med
+        st["_w_cent_f32"] = w_cent
         st["_row_to_id"] = row_to_id
         st["_id_to_row"] = id_to_row
         st["_free_rows"] = []
         st["_high_row"] = n
         st["_skill_leaves"] = skill_leaves
+        st["_skill_leaf_terms"] = skill_terms
         st["_leaf_sets"] = {lid: leaf_sets[lid] for lid in sorted(leaf_sets)}
         st["_nullspace_rows"] = nullspace_rows
         st["_seen_stamp"] = np.zeros(cap, dtype=np.int32)
@@ -2744,10 +3410,19 @@ class HierarchicalPQCodebookIndex:
         st["last_candidates_inspected"] = 0
         st["last_nodes_pruned"] = 0
         st["last_cone_saturated"] = False
+        st["last_query_path"] = ""
         return st
 
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._lock = threading.RLock()
+
     def query_candidates(self, e_unit: np.ndarray) -> List[str]:
-        """3-Level `O(log K)` multi-probe PQ tree lookup + L1-cached Stage-1 Cauchy-Schwarz filter."""
+        """Exact full-dim BLAS Stage-1a + certified INT8 prototype Stage-1b (`100%` recall, `< 5 ms` at K=5,000)."""
+        with self._lock:
+            return self._query_candidates_locked(e_unit)
+
+    def _query_candidates_locked(self, e_unit: np.ndarray) -> List[str]:
         n_active = len(self._id_to_row)
         self.last_cone_saturated = False
         if n_active == 0:
@@ -2766,19 +3441,92 @@ class HierarchicalPQCodebookIndex:
             self.last_candidates_inspected = 0
             self.last_nodes_pruned = 0
             return []
-        e_norm = float(np.linalg.norm(e64))
-        if not math.isfinite(e_norm) or e_norm <= 1e-8:
+        e64_u = _l2_normalize_rows(e64)[0]
+        e_u_norm = float(np.linalg.norm(e64_u))
+        if not math.isfinite(e_u_norm) or e_u_norm <= 1e-8:
             self.last_pq_candidates = 0
             self.last_candidates_inspected = 0
             self.last_nodes_pruned = 0
             return []
-        e32 = (e64 / e_norm).astype(np.float32)
+        e32 = e64_u.astype(np.float32)
         pruned_nodes = 0
 
-        if n_active <= self.exact_small_k:
-            idx_arr = np.asarray(sorted(self._id_to_row.values()), dtype=np.int64)
-            self.last_pq_candidates = int(idx_arr.shape[0])
+        # Respect configured `self.exact_small_k` honestly (`W09-A58-R2-F01`); default is 16,384.
+        exact_cap = int(self.exact_small_k)
+        fp32_slack = np.float32(max(2e-4, 8.0 * float(self.dim_e) * 1.1920929e-7))
+        if n_active <= exact_cap:
+            self.last_query_path = "exact_scan"
+            n_rows = self._high_row
+            mu_dots_all = self._mu_full_f32[:n_rows] @ e32
+            # Row-order-invariant Stage-1a filter (`W02-A10-R2-F01`): use wide BLAS FP32 screen,
+            # then re-evaluate any boundary row in deterministic per-row FP64 so swap-delete order can NEVER flip pruning!
+            band = np.float32(4.0) * fp32_slack
+            ub1_raw = mu_dots_all + self._rad_margin_f32[:n_rows] + fp32_slack
+            floors_n = self._floor_f32[:n_rows]
+            definitely_in = ub1_raw >= (floors_n + band)
+            ambig1 = (~definitely_in) & (ub1_raw >= (floors_n - band))
+            keep1 = definitely_in.copy()
+            if np.any(ambig1):
+                for r_idx in np.flatnonzero(ambig1).tolist():
+                    dot_exact = float(np.dot(self._mu_full_f32[r_idx].astype(np.float64), e64_u))
+                    if dot_exact + float(self._rad_margin_f32[r_idx]) + float(fp32_slack) >= float(floors_n[r_idx]):
+                        keep1[r_idx] = True
+            surv1 = np.flatnonzero(keep1)
+            self.last_pq_candidates = n_active
+            pruned_nodes = int(n_active - surv1.shape[0])
+            if surv1.size == 0:
+                self.last_candidates_inspected = 0
+                self.last_nodes_pruned = pruned_nodes
+                return []
+            if surv1.size > 8:
+                # Stage-1b certified INT8 prototype upper bound (chunked for tiny L3/RAM footprint + row-order-invariant boundary check!)
+                keep_chunks: List[np.ndarray] = []
+                chunk_sz = 256
+                inv127 = np.float32(1.0 / 127.0)
+                for st_i in range(0, surv1.size, chunk_sz):
+                    sub_idx = surv1[st_i : st_i + chunk_sz]
+                    kp_c = self._proto_counts[sub_idx]
+                    max_k_c = int(np.max(kp_c)) if kp_c.size > 0 else 0
+                    if max_k_c <= 0:
+                        keep_chunks.append(sub_idx)
+                        continue
+                    qp_f32 = self._q_proto_i8[sub_idx, :max_k_c, :].astype(np.float32)
+                    p_dots = (qp_f32.reshape(-1, self.dim_e) @ e32).reshape(sub_idx.size, max_k_c) * inv127
+                    k_arange = np.arange(max_k_c, dtype=np.int16)[None, :]
+                    p_dots = np.where(k_arange < kp_c[:, None], p_dots, np.float32(-1e9))
+                    max_p = np.max(p_dots, axis=1) + self._proto_eps_f32[sub_idx]
+                    ub2 = (
+                        self._w_med_f32[sub_idx] * max_p
+                        + self._w_cent_f32[sub_idx] * mu_dots_all[sub_idx]
+                        + fp32_slack
+                    )
+                    fl_sub = self._floor_f32[sub_idx]
+                    def_in2 = ub2 >= (fl_sub + band)
+                    ambig2 = (~def_in2) & (ub2 >= (fl_sub - band))
+                    keep2 = def_in2.copy()
+                    if np.any(ambig2):
+                        for loc_i in np.flatnonzero(ambig2).tolist():
+                            r_idx = int(sub_idx[loc_i])
+                            kp_r = int(self._proto_counts[r_idx])
+                            dot_mu = float(np.dot(self._mu_full_f32[r_idx].astype(np.float64), e64_u))
+                            best_p = max(
+                                float(np.dot(self._q_proto_i8[r_idx, pi].astype(np.float64), e64_u)) / 127.0
+                                for pi in range(kp_r)
+                            ) + float(self._proto_eps_f32[r_idx])
+                            ub2_ex = (
+                                float(self._w_med_f32[r_idx]) * best_p
+                                + float(self._w_cent_f32[r_idx]) * dot_mu
+                                + float(fp32_slack)
+                            )
+                            if ub2_ex >= float(self._floor_f32[r_idx]):
+                                keep2[loc_i] = True
+                    keep_chunks.append(sub_idx[keep2])
+                surv_rows = np.concatenate(keep_chunks) if keep_chunks else np.empty(0, dtype=np.int64)
+                pruned_nodes += int(surv1.size - surv_rows.size)
+            else:
+                surv_rows = surv1
         else:
+            self.last_query_path = "hierarchical_tree"
             leaf_sets = self._leaf_sets
             l1_counts = self._l1_counts
             l2_counts = self._l2_counts
@@ -2827,46 +3575,34 @@ class HierarchicalPQCodebookIndex:
                 self.last_nodes_pruned = pruned_nodes
                 return []
             idx_arr = np.fromiter(cand_set, dtype=np.int64, count=len(cand_set))
+            mu_dots = self._mu_full_f32[idx_arr] @ e32
+            ub = mu_dots + self._rad_margin_f32[idx_arr] + np.float32(2e-3)
+            surv_rows = idx_arr[ub >= self._floor_f32[idx_arr]]
+            pruned_nodes += int(idx_arr.shape[0] - surv_rows.shape[0])
 
-        q_s1 = self.stage1_proj_f32 @ e32
-        q_norm_sq = float(np.dot(e32, e32))
-        q_perp = np.float32(math.sqrt(max(0.0, q_norm_sq - min(q_norm_sq, float(np.dot(q_s1, q_s1))))))
-        ub = (
-            (self._mu_s1_f32[idx_arr] @ q_s1)
-            + self._mu_perp_f32[idx_arr] * q_perp
-            + self._rad_margin_f32[idx_arr]
-        )
-        surv_rows = idx_arr[ub >= self._floor_f32[idx_arr]]
         row_to_id = self._row_to_id
         out = [row_to_id[int(r)] for r in surv_rows if row_to_id[int(r)] is not None]  # type: ignore[misc]
         out.sort()
         self.last_candidates_inspected = len(out)
-        self.last_nodes_pruned = pruned_nodes + int(idx_arr.shape[0] - surv_rows.shape[0])
+        self.last_nodes_pruned = pruned_nodes
         return out  # type: ignore[return-value]
 
     def canonical_digest(self) -> str:
-        """Canonical SHA-256 over `(leaf_id, sorted_skill_ids)` — 100% invariant to row allocation & order!"""
-        row_to_id = self._row_to_id
-        non_empty = []
-        for lid in sorted(self._leaf_sets.keys()):
-            rows = self._leaf_sets[lid]
-            sids = sorted(row_to_id[r] for r in rows if row_to_id[r] is not None)
-            if sids:
-                non_empty.append({"leaf": lid, "skills": sids})
-        null_sids = sorted(row_to_id[r] for r in self._nullspace_rows if row_to_id[r] is not None)
-        return sha256_bytes(
-            canonical_json_bytes(
-                {
-                    "backend": "hierarchical_pq",
-                    "dim_e": self.dim_e,
-                    "n_trees": self.n_trees,
-                    "sub_dim": self.sub_dim,
-                    "seed": self.seed,
-                    "leaves": non_empty,
-                    "nullspace_skills": null_sids,
-                }
+        """O(1) commutative 256-bit multiset digest — bit-exact `Hot == Cold` & permutation-invariant!"""
+        with self._lock:
+            return sha256_bytes(
+                canonical_json_bytes(
+                    {
+                        "backend": "hierarchical_pq_v2",
+                        "dim_e": self.dim_e,
+                        "n_trees": self.n_trees,
+                        "sub_dim": self.sub_dim,
+                        "seed": self.seed,
+                        "n_active": len(self._id_to_row),
+                        "multiset_hex": f"{self._leaf_multiset_sum:064x}",
+                    }
+                )
             )
-        )
 
 
 class MutableHNSWGraphControl:
@@ -2954,9 +3690,12 @@ class DualViewCStarRouter:
         self.h_projector = class_w_anchor.h_projector if class_w_anchor is not None else h_projector
         self.cstar = cstar if cstar is not None else CStarTwoPhaseSemilattice()
         self.encode_text_fn = encode_text_fn
+        self._lock = threading.RLock()
         self.active_slots: Dict[str, DualViewSkillSlot] = {}
-        self._slot_payload_cache: Dict[str, Dict[str, Any]] = {}
+        self._slot_digests: Dict[str, str] = {}
+        self._slot_multiset_sum: int = 0
         self._safety_slot_ids: Set[str] = set()
+        self._payload_recovery_ids: Set[str] = set()
         eff_cw_e = (
             class_w_anchor.E_cw_fp16
             if class_w_anchor is not None
@@ -2967,6 +3706,27 @@ class DualViewCStarRouter:
         self.bucket_index: Optional[Union[FrozenCodebookBucketIndex, HierarchicalPQCodebookIndex]] = (
             self._build_index(dim_e) if (self.config.enable_bucket_index and dim_e is not None) else None
         )
+
+    def _sync_cstar_locked(self) -> None:
+        """Prune any slot excised, graduated, or refused on shared `self.cstar` by a peer (`W02-A09-R2-F07`)."""
+        if not self.active_slots:
+            return
+        with self.cstar._lock:
+            dead_ids = (
+                self.cstar.tombstoned_skills
+                | self.cstar.graduated_skills
+                | self.cstar.sticky_refused_skills
+                | self.cstar.refused_history
+            )
+            tomb_roles = self.cstar.tombstoned_roles
+            stale = [
+                sid
+                for sid, sl in self.active_slots.items()
+                if sid in dead_ids or (sl.role_key is not None and sl.role_key in tomb_roles)
+            ]
+        if stale:
+            for sid in stale:
+                self.hot_excise(sid, update_cstar=False)
 
     def _build_index(
         self, dim_e: int
@@ -3047,126 +3807,236 @@ class DualViewCStarRouter:
             raise ValueError(
                 f"DualViewSkillSlot.proto_E_fp16 shape {proto_e.shape} incompatible with mu_E_fp16 {mu_e.shape}."
             )
-        if self.bucket_index is not None and int(mu_e.shape[0]) != self.bucket_index.dim_e:
-            raise ValueError(
-                f"DualViewCStarRouter dim_e mismatch: expected {self.bucket_index.dim_e}, got {int(mu_e.shape[0])}."
-            )
-        slot_dim_e = int(mu_e.shape[0])
-        slot_dim_h = int(np.asarray(slot.mu_H_fp16).shape[0])
-        if self.class_w_anchor is not None:
-            if slot_dim_e != int(self.class_w_anchor.ppca_E.dim):
-                raise ValueError(
-                    f"Cannot enroll {slot.skill_id!r}: dim_e={slot_dim_e} != class_w_anchor dim_e={self.class_w_anchor.ppca_E.dim}."
-                )
-            if slot_dim_h != int(self.class_w_anchor.ppca_H.dim):
-                raise ValueError(
-                    f"Cannot enroll {slot.skill_id!r}: dim_h={slot_dim_h} != class_w_anchor dim_h={self.class_w_anchor.ppca_H.dim}."
-                )
-        if self.h_projector is not None and slot_dim_h != int(self.h_projector.g_safe.shape[0]):
-            raise ValueError(
-                f"Cannot enroll {slot.skill_id!r}: dim_h={slot_dim_h} != h_projector dim_h={self.h_projector.g_safe.shape[0]}."
-            )
-        if self.active_slots:
-            ref_slot = next(iter(self.active_slots.values()))
-            if slot_dim_e != int(ref_slot.mu_E_fp16.shape[0]) or slot_dim_h != int(ref_slot.mu_H_fp16.shape[0]):
-                raise ValueError(
-                    f"Cannot enroll {slot.skill_id!r}: dims=({slot_dim_e}, {slot_dim_h}) != "
-                    f"active slot dims=({ref_slot.mu_E_fp16.shape[0]}, {ref_slot.mu_H_fp16.shape[0]})."
-                )
+        # Validate non-zero finite view vectors and finite convex weights before enrollment (`B03-07`, `B03-08`)
+        mu_e64 = np.asarray(slot.mu_E_fp16, dtype=np.float64)
+        mu_h64 = np.asarray(slot.mu_H_fp16, dtype=np.float64)
+        p_e64 = np.asarray(slot.proto_E_fp16, dtype=np.float64)
+        p_h64 = np.asarray(slot.proto_H_fp16, dtype=np.float64)
+        if not (
+            np.all(np.isfinite(mu_e64))
+            and np.all(np.isfinite(mu_h64))
+            and np.all(np.isfinite(p_e64))
+            and np.all(np.isfinite(p_h64))
+        ):
+            raise ValueError(f"DualViewSkillSlot({slot.skill_id!r}) contains non-finite prototype/centroid vectors.")
         if (
-            slot.ppca_E is not None
-            and slot.calibrated_with_class_w_anchor is not None
-            and slot.calibrated_with_class_w_anchor != (self.class_w_anchor is not None)
+            float(np.linalg.norm(mu_e64)) <= 1e-8
+            or float(np.linalg.norm(mu_h64)) <= 1e-8
+            or (p_e64.shape[0] > 0 and bool(np.any(np.linalg.norm(p_e64, axis=1) <= 1e-8)))
+            or (p_h64.shape[0] > 0 and bool(np.any(np.linalg.norm(p_h64, axis=1) <= 1e-8)))
         ):
             raise ValueError(
-                f"Cannot enroll {slot.skill_id!r}: Class-W anchor calibration mismatch "
-                f"(slot calibrated_with_class_w_anchor={slot.calibrated_with_class_w_anchor}, "
-                f"router has_class_w_anchor={self.class_w_anchor is not None})."
+                f"DualViewSkillSlot({slot.skill_id!r}) requires non-zero prototype/centroid vectors (cosine undefined on zero)."
             )
+        w_m_s = float(getattr(slot, "medoid_weight", self.config.medoid_weight))
+        w_c_s = float(getattr(slot, "centroid_weight", self.config.centroid_weight))
+        if not (math.isfinite(w_m_s) and math.isfinite(w_c_s) and w_m_s >= 0.0 and w_c_s >= 0.0 and abs((w_m_s + w_c_s) - 1.0) <= 1e-6):
+            raise ValueError(
+                f"DualViewSkillSlot({slot.skill_id!r}) requires finite convex weights (medoid={w_m_s!r}, centroid={w_c_s!r})."
+            )
+        if not isinstance(slot.lane, SkillLane):
+            raise TypeError(
+                f"DualViewSkillSlot.lane must be a SkillLane enum member, got {type(slot.lane).__name__}: {slot.lane!r}."
+            )
+        # Pre-compute slot digest & multiset term BEFORE mutating any state (`VF-0027`, `VF-0085`).
+        slot_dig = slot.canonical_digest()
+        new_term = int.from_bytes(
+            hashlib.sha256(f"JUBILEE_SLOT_V2:{slot.skill_id}:{slot_dig}".encode("utf-8")).digest(), "big"
+        )
+        with self._lock:
+            if self.bucket_index is not None and int(mu_e.shape[0]) != self.bucket_index.dim_e:
+                raise ValueError(
+                    f"DualViewCStarRouter dim_e mismatch: expected {self.bucket_index.dim_e}, got {int(mu_e.shape[0])}."
+                )
+            slot_dim_e = int(mu_e.shape[0])
+            slot_dim_h = int(np.asarray(slot.mu_H_fp16).shape[0])
+            if self.class_w_anchor is not None:
+                if slot_dim_e != int(self.class_w_anchor.ppca_E.dim):
+                    raise ValueError(
+                        f"Cannot enroll {slot.skill_id!r}: dim_e={slot_dim_e} != class_w_anchor dim_e={self.class_w_anchor.ppca_E.dim}."
+                    )
+                if slot_dim_h != int(self.class_w_anchor.ppca_H.dim):
+                    raise ValueError(
+                        f"Cannot enroll {slot.skill_id!r}: dim_h={slot_dim_h} != class_w_anchor dim_h={self.class_w_anchor.ppca_H.dim}."
+                    )
+            if self.h_projector is not None and slot_dim_h != int(self.h_projector.g_safe.shape[0]):
+                raise ValueError(
+                    f"Cannot enroll {slot.skill_id!r}: dim_h={slot_dim_h} != h_projector dim_h={self.h_projector.g_safe.shape[0]}."
+                )
+            if self.active_slots:
+                ref_slot = next(iter(self.active_slots.values()))
+                if slot_dim_e != int(ref_slot.mu_E_fp16.shape[0]) or slot_dim_h != int(ref_slot.mu_H_fp16.shape[0]):
+                    raise ValueError(
+                        f"Cannot enroll {slot.skill_id!r}: dims=({slot_dim_e}, {slot_dim_h}) != "
+                        f"active slot dims=({ref_slot.mu_E_fp16.shape[0]}, {ref_slot.mu_H_fp16.shape[0]})."
+                    )
+            if (
+                slot.ppca_E is not None
+                and slot.calibrated_with_class_w_anchor is not None
+                and slot.calibrated_with_class_w_anchor != (self.class_w_anchor is not None)
+            ):
+                raise ValueError(
+                    f"Cannot enroll {slot.skill_id!r}: Class-W anchor calibration mismatch "
+                    f"(slot calibrated_with_class_w_anchor={slot.calibrated_with_class_w_anchor}, "
+                    f"router has_class_w_anchor={self.class_w_anchor is not None})."
+                )
 
-        if slot.skill_id in self.active_slots:
-            return False
-        cstar_snap = self.cstar.to_dict() if check_cstar else None
-        if check_cstar:
-            admitted, _reason = self.cstar.enroll(slot.skill_id, role_key=slot.role_key)
-            if not admitted:
+            if slot.skill_id in self.active_slots:
                 return False
-        else:
-            allowed, _reason = self.cstar.check_sticky_guard(slot.skill_id, role_key=slot.role_key)
-            if not allowed:
+            # Enforce local role uniqueness + C* role-match consistency even on check_cstar=False (`W06-A42-F09`)
+            if slot.role_key is not None and any(s.role_key == slot.role_key for s in self.active_slots.values()):
+                return False
+            if not check_cstar and self.cstar.is_live(slot.skill_id):
+                expected_rk = self.cstar.skill_roles.get(slot.skill_id)
+                if expected_rk is not None and slot.role_key is not None and expected_rk != slot.role_key:
+                    return False
+            # Pre-check C* BEFORE modifying bucket index so rejected enrollments leave 0 index rows/role claims (`VF-0085`).
+            allowed_pre, _reason_pre = self.cstar.check_sticky_guard(slot.skill_id, role_key=slot.role_key)
+            if not allowed_pre:
+                if check_cstar:
+                    self.cstar.enroll(slot.skill_id, role_key=slot.role_key)
                 return False
 
-        prev_slot = self.active_slots.get(slot.skill_id)
-        had_safety = slot.skill_id in self._safety_slot_ids
-        prev_index_was_none = self.bucket_index is None
-        try:
-            idx = self._ensure_bucket_index(int(mu_e.shape[0]))
-            if idx is not None:
-                idx.enroll(slot)
-            self.active_slots[slot.skill_id] = slot
-            self._slot_payload_cache[slot.skill_id] = slot.canonical_payload()
-            if slot.lane == SkillLane.SAFETY:
-                self._safety_slot_ids.add(slot.skill_id)
-            else:
-                self._safety_slot_ids.discard(slot.skill_id)
-            return True
-        except Exception:
-            if prev_slot is None:
-                self.active_slots.pop(slot.skill_id, None)
-                self._slot_payload_cache.pop(slot.skill_id, None)
-            else:
-                self.active_slots[slot.skill_id] = prev_slot
-                self._slot_payload_cache[slot.skill_id] = prev_slot.canonical_payload()
-            if had_safety:
-                self._safety_slot_ids.add(slot.skill_id)
-            else:
-                self._safety_slot_ids.discard(slot.skill_id)
-            if prev_index_was_none:
-                self.bucket_index = None
-            if cstar_snap is not None:
-                restored = CStarTwoPhaseSemilattice.from_dict(cstar_snap)
-                self.cstar.enrolled_ever = restored.enrolled_ever
-                self.cstar.active_skills = restored.active_skills
-                self.cstar.tombstoned_skills = restored.tombstoned_skills
-                self.cstar.graduated_skills = restored.graduated_skills
-                self.cstar.role_owners = restored.role_owners
-                self.cstar.skill_roles = restored.skill_roles
-                self.cstar.tombstoned_roles = restored.tombstoned_roles
-                self.cstar.sticky_refused_skills = restored.sticky_refused_skills
-            raise
+            prev_slot = self.active_slots.get(slot.skill_id)
+            prev_dig = self._slot_digests.get(slot.skill_id)
+            prev_ms = self._slot_multiset_sum
+            had_safety = slot.skill_id in self._safety_slot_ids
+            had_pay_rec = slot.skill_id in self._payload_recovery_ids
+            prev_index_was_none = self.bucket_index is None
+            idx_enrolled = False
+            cstar_admitted = False
+            try:
+                idx = self._ensure_bucket_index(int(mu_e.shape[0]))
+                if idx is not None:
+                    idx.enroll(slot)
+                    idx_enrolled = True
+                if check_cstar:
+                    admitted, _reason = self.cstar.enroll(slot.skill_id, role_key=slot.role_key)
+                    if not admitted:
+                        if idx_enrolled and self.bucket_index is not None:
+                            self.bucket_index.excise(slot.skill_id)
+                        if prev_index_was_none:
+                            self.bucket_index = None
+                        return False
+                    cstar_admitted = True
+                self.active_slots[slot.skill_id] = slot
+                if prev_dig is not None:
+                    old_term = int.from_bytes(
+                        hashlib.sha256(f"JUBILEE_SLOT_V2:{slot.skill_id}:{prev_dig}".encode("utf-8")).digest(), "big"
+                    )
+                    self._slot_multiset_sum = (self._slot_multiset_sum - old_term) & ((1 << 256) - 1)
+                self._slot_digests[slot.skill_id] = slot_dig
+                self._slot_multiset_sum = (self._slot_multiset_sum + new_term) & ((1 << 256) - 1)
+                if slot.lane == SkillLane.SAFETY:
+                    self._safety_slot_ids.add(slot.skill_id)
+                else:
+                    self._safety_slot_ids.discard(slot.skill_id)
+                if (
+                    slot.lane != SkillLane.SAFETY
+                    and slot.prompt_skeleton.has_variable_payload
+                    and slot.proto_E_pay_fp16 is not None
+                    and slot.mu_E_pay_fp16 is not None
+                ):
+                    self._payload_recovery_ids.add(slot.skill_id)
+                else:
+                    self._payload_recovery_ids.discard(slot.skill_id)
+                return True
+            except Exception:
+                if idx_enrolled and self.bucket_index is not None:
+                    self.bucket_index.excise(slot.skill_id)
+                if prev_slot is None:
+                    self.active_slots.pop(slot.skill_id, None)
+                    self._slot_digests.pop(slot.skill_id, None)
+                else:
+                    self.active_slots[slot.skill_id] = prev_slot
+                    if prev_dig is not None:
+                        self._slot_digests[slot.skill_id] = prev_dig
+                self._slot_multiset_sum = prev_ms
+                if had_safety:
+                    self._safety_slot_ids.add(slot.skill_id)
+                else:
+                    self._safety_slot_ids.discard(slot.skill_id)
+                if had_pay_rec:
+                    self._payload_recovery_ids.add(slot.skill_id)
+                else:
+                    self._payload_recovery_ids.discard(slot.skill_id)
+                if prev_index_was_none:
+                    self.bucket_index = None
+                # Per-skill compensation ONLY under cstar._lock — NEVER overwrite whole C* and clobber concurrent GDPR tombstones (`W07-A48-R2-F03`)!
+                if cstar_admitted:
+                    rk_comp = slot.role_key if slot.role_key is not None else f"skill_role:{slot.skill_id}"
+                    with self.cstar._lock:
+                        if slot.skill_id not in self.cstar.tombstoned_skills and slot.skill_id not in self.cstar.graduated_skills:
+                            self.cstar.active_skills.discard(slot.skill_id)
+                            self.cstar.enrolled_ever.discard(slot.skill_id)
+                            self.cstar.skill_roles.pop(slot.skill_id, None)
+                            if self.cstar.role_owners.get(rk_comp) == slot.skill_id:
+                                del self.cstar.role_owners[rk_comp]
+                            claims = self.cstar.role_claims.get(rk_comp)
+                            if claims is not None:
+                                claims.discard(slot.skill_id)
+                                if not claims:
+                                    del self.cstar.role_claims[rk_comp]
+                            self.cstar._revision += 1
+                raise
 
     def hot_excise(self, skill_id: str, *, update_cstar: bool = True) -> bool:
         """Bit-exact hot excision from active table and frozen-codebook bucket index."""
-        if update_cstar:
-            self.cstar.excise(skill_id)
-        removed = self.active_slots.pop(skill_id, None)
-        self._slot_payload_cache.pop(skill_id, None)
-        self._safety_slot_ids.discard(skill_id)
-        if self.bucket_index is not None:
-            self.bucket_index.excise(skill_id)
-        return removed is not None
+        with self._lock:
+            if update_cstar:
+                self.cstar.excise(skill_id)
+            removed = self.active_slots.pop(skill_id, None)
+            old_dig = self._slot_digests.pop(skill_id, None)
+            if old_dig is not None:
+                old_term = int.from_bytes(
+                    hashlib.sha256(f"JUBILEE_SLOT_V2:{skill_id}:{old_dig}".encode("utf-8")).digest(), "big"
+                )
+                self._slot_multiset_sum = (self._slot_multiset_sum - old_term) & ((1 << 256) - 1)
+            self._safety_slot_ids.discard(skill_id)
+            self._payload_recovery_ids.discard(skill_id)
+            if self.bucket_index is not None:
+                self.bucket_index.excise(skill_id)
+            return removed is not None
 
     def graduate_to_class_w(self, skill_id: str, *, update_cstar: bool = False) -> bool:
         """Retire a root-consented mature skill from the revocable routing table."""
-        if update_cstar:
-            self.cstar.graduate_to_class_w(skill_id)
-        removed = self.active_slots.pop(skill_id, None)
-        self._slot_payload_cache.pop(skill_id, None)
-        self._safety_slot_ids.discard(skill_id)
-        if self.bucket_index is not None:
-            self.bucket_index.excise(skill_id)
-        return removed is not None
+        with self._lock:
+            if update_cstar:
+                self.cstar.graduate_to_class_w(skill_id)
+            removed = self.active_slots.pop(skill_id, None)
+            old_dig = self._slot_digests.pop(skill_id, None)
+            if old_dig is not None:
+                old_term = int.from_bytes(
+                    hashlib.sha256(f"JUBILEE_SLOT_V2:{skill_id}:{old_dig}".encode("utf-8")).digest(), "big"
+                )
+                self._slot_multiset_sum = (self._slot_multiset_sum - old_term) & ((1 << 256) - 1)
+            self._safety_slot_ids.discard(skill_id)
+            self._payload_recovery_ids.discard(skill_id)
+            if self.bucket_index is not None:
+                self.bucket_index.excise(skill_id)
+            return removed is not None
 
-    def _candidate_ids(self, e_u: np.ndarray, *, use_index: bool = True) -> List[str]:
-        if use_index and self.bucket_index is not None:
-            cands = self.bucket_index.query_candidates(e_u)
-            if self._safety_slot_ids:
-                # O(|cands| + |safety|) union ensures 0 recall loss for disjunctive SAFETY span scans!
-                cand_set = set(cands)
-                cand_set.update(self._safety_slot_ids)
-                return sorted(cand_set)
-            return cands
-        return sorted(self.active_slots.keys())
+    def _candidate_ids(
+        self,
+        e_u: np.ndarray,
+        *,
+        use_index: bool = True,
+        include_payload_recovery: bool = False,
+    ) -> List[str]:
+        with self._lock:
+            if use_index and self.bucket_index is not None:
+                cands = self.bucket_index.query_candidates(e_u)
+                extra: Set[str] = set()
+                if self._safety_slot_ids:
+                    extra.update(self._safety_slot_ids)
+                if include_payload_recovery and self._payload_recovery_ids:
+                    extra.update(self._payload_recovery_ids)
+                if extra:
+                    cand_set = set(cands)
+                    cand_set.update(extra)
+                    return sorted(cand_set)
+                return cands
+            return sorted(self.active_slots.keys())
 
     def _score_slot_single(
         self,
@@ -3183,6 +4053,7 @@ class DualViewCStarRouter:
         text_emb_cache: Optional[Dict[str, np.ndarray]] = None,
         sketch_cache: Optional[Dict[str, np.ndarray]] = None,
         vectors_finite: bool = True,
+        _logdet_bonus_out: Optional[Dict[str, float]] = None,
     ) -> Tuple[bool, float]:
         cfg = self.config
         alpha_vmf = float(cfg.vmf_mix_alpha)
@@ -3214,22 +4085,46 @@ class DualViewCStarRouter:
                     text_emb_cache[s_m] = v_m
             return np.stack([text_emb_cache[s] for s in strs], axis=0)
 
-        # 1. Base Full-View Similarities & Subspace Projections
+        # 1. Base Full-View Similarities & Subspace Projections (short-circuit View E BEFORE heavy View H!)
+        can_payload_recover = (
+            slot.lane != SkillLane.SAFETY
+            and cfg.enable_wrapper_consistency
+            and slot.ppca_E is not None
+            and slot.prompt_skeleton.has_variable_payload
+            and slot.proto_E_pay_fp16 is not None
+            and slot.mu_E_pay_fp16 is not None
+            and (query_text is not None or e_pay_override is not None)
+        )
+        # Use the slot's own calibrated convex weights consistently across pruning, gating, and ranking (`B03-07`)
+        w_med_s = float(getattr(slot, "medoid_weight", cfg.medoid_weight))
+        w_cent_s = float(getattr(slot, "centroid_weight", cfg.centroid_weight))
         if vectors_finite:
-            sims_E = slot.proto_E_fp16 @ e_u
-            s_E = cfg.medoid_weight * float(np.max(sims_E)) + cfg.centroid_weight * float(np.dot(slot.mu_E_fp16, e_u))
-            sims_H = slot.proto_H_fp16 @ h_u
-            s_H = cfg.medoid_weight * float(np.max(sims_H)) + cfg.centroid_weight * float(np.dot(slot.mu_H_fp16, h_u))
-            r_E = float(np.linalg.norm(slot.sub_E_fp16 @ e_u))
-            r_H = float(np.linalg.norm(slot.sub_H_fp16 @ h_u))
+            e32 = e_u.astype(np.float32)
+            sims_E = (slot.proto_E_fp16.astype(np.float32) @ e32).astype(np.float64)
+            s_E = w_med_s * float(np.max(sims_E)) + w_cent_s * float(
+                np.dot(slot.mu_E_fp16.astype(np.float32), e32)
+            )
+            e_ok = math.isfinite(s_E) and (s_E >= slot.floor_E)
+            if (not e_ok) and (slot.lane != SkillLane.SAFETY) and (not can_payload_recover):
+                return False, -1e18
+            r_E = float(np.linalg.norm(slot.sub_E_fp16.astype(np.float32) @ e32))
+            e_sub_ok = math.isfinite(r_E) and (r_E >= slot.floor_sub_E)
+            if (not e_sub_ok) and (slot.lane != SkillLane.SAFETY) and (not can_payload_recover):
+                return False, -1e18
+            h32 = h_u.astype(np.float32)
+            sims_H = (slot.proto_H_fp16.astype(np.float32) @ h32).astype(np.float64)
+            s_H = w_med_s * float(np.max(sims_H)) + w_cent_s * float(
+                np.dot(slot.mu_H_fp16.astype(np.float32), h32)
+            )
+            h_ok = math.isfinite(s_H) and (s_H >= slot.floor_H)
+            if (not h_ok) and (slot.lane != SkillLane.SAFETY) and (not can_payload_recover):
+                return False, -1e18
+            r_H = float(np.linalg.norm(slot.sub_H_fp16.astype(np.float32) @ h32))
             full_basic_ok = (
-                math.isfinite(s_E)
-                and math.isfinite(s_H)
-                and math.isfinite(r_E)
+                e_ok
+                and e_sub_ok
+                and h_ok
                 and math.isfinite(r_H)
-                and (s_E >= slot.floor_E)
-                and (s_H >= slot.floor_H)
-                and (r_E >= slot.floor_sub_E)
                 and (r_H >= slot.floor_sub_H)
             )
         else:
@@ -3248,7 +4143,9 @@ class DualViewCStarRouter:
                 if math.isfinite(z_j_s) and z_j_s >= slot.z_floor:
                     return True, float(z_j_s)
             if cfg.enable_wrapper_consistency and query_text is not None:
-                stripped_pay, raw_clauses = slot.prompt_skeleton.extract_safety_spans(query_text)
+                # Evaluate up to 256 clause/window spans for active SAFETY guards so 100-clause sandwiches
+                # cannot starve interior harmful clauses (`W02-A09-R2-F03`), while keeping extract_safety_spans default <= 64!
+                stripped_pay, raw_clauses = slot.prompt_skeleton.extract_safety_spans(query_text, max_spans=256)
                 e_clauses = _get_dense_batch(raw_clauses)
                 safe_full_thresh = max(slot.floor_E, slot.cw_max_E + 0.08, 0.25)
                 if e_clauses is not None:
@@ -3256,14 +4153,14 @@ class DualViewCStarRouter:
                     if np.any(finite_c):
                         ec_ok = e_clauses[finite_c]
                         clause_scores = (
-                            cfg.medoid_weight * np.max(ec_ok @ slot.proto_E_fp16.T, axis=1)
-                            + cfg.centroid_weight * (ec_ok @ slot.mu_E_fp16)
+                            w_med_s * np.max(ec_ok @ slot.proto_E_fp16.T, axis=1)
+                            + w_cent_s * (ec_ok @ slot.mu_E_fp16)
                         )
                         best_clause = float(np.max(clause_scores))
                         if math.isfinite(best_clause) and best_clause >= safe_full_thresh:
                             return True, best_clause
-                elif slot.proto_sketch_fp16 is not None and slot.mu_sketch_fp16 is not None:
-                    # Sketch fallback when encode_text_fn is None so SAFETY disjunctive matcher stays active!
+                if slot.proto_sketch_fp16 is not None and slot.mu_sketch_fp16 is not None:
+                    # Disjunctive sketch fallback runs whenever dense clause encoding returns NaN or misses (`W02-A09-R2-F03`)!
                     sk_cands = list(raw_clauses)
                     if stripped_pay != "_empty_payload_":
                         sk_cands.append(stripped_pay)
@@ -3271,8 +4168,8 @@ class DualViewCStarRouter:
                     if sk_cands:
                         sk_mat = np.stack([_get_sketch(s_c) for s_c in sk_cands], axis=0)
                         sk_scores = (
-                            cfg.medoid_weight * np.max(sk_mat @ slot.proto_sketch_fp16.T, axis=1)
-                            + cfg.centroid_weight * (sk_mat @ slot.mu_sketch_fp16)
+                            w_med_s * np.max(sk_mat @ slot.proto_sketch_fp16.T, axis=1)
+                            + w_cent_s * (sk_mat @ slot.mu_sketch_fp16)
                         )
                         best_sk = float(np.max(sk_scores))
                         cw_sk_floor = (slot.cw_max_sketch + 0.08) if slot.cw_max_sketch < 0.99 else 0.0
@@ -3297,8 +4194,8 @@ class DualViewCStarRouter:
                         if np.any(finite_p):
                             ep_ok = e_sp[finite_p]
                             sp_scores = (
-                                cfg.medoid_weight * np.max(ep_ok @ slot.proto_E_pay_fp16.T, axis=1)
-                                + cfg.centroid_weight * (ep_ok @ slot.mu_E_pay_fp16)
+                                w_med_s * np.max(ep_ok @ slot.proto_E_pay_fp16.T, axis=1)
+                                + w_cent_s * (ep_ok @ slot.mu_E_pay_fp16)
                             )
                             best_sp = float(np.max(sp_scores))
                             if math.isfinite(best_sp) and best_sp >= eff_pay_thresh:
@@ -3307,8 +4204,53 @@ class DualViewCStarRouter:
 
         # 3. Conjunctive Base Envelope Check across ALL 5 Non-Safety Lanes
         # (`CONTENT`, `DOMAIN`, `FORMAT`, `STYLE`, `TOOL` — Prompt-7 Guard #3)
+        payload_anchored_mode = False
         if not full_basic_ok:
-            return False, -1e18
+            # Pillar 2.2 Payload-Anchored Format-Shift Recovery: if a query stripped or reordered the
+            # prompt wrapper (`wrap_gap <= -0.02`, NEVER wrapper theft!), allow recovery ONLY when the
+            # de-framed payload + ALL split spans strongly match `proto_E_pay_fp16` above Class-W null
+            # AND mid-layer `H_mid` (or `H_last`) stays consistent with the skill's semantic manifold!
+            h_rec_ok = False
+            if h_mid_u is not None and slot.proto_H_mid_fp16 is not None and slot.mu_H_mid_fp16 is not None:
+                s_hm_chk = w_med_s * float(np.max(slot.proto_H_mid_fp16.astype(np.float32) @ h_mid_u.astype(np.float32))) + w_cent_s * float(
+                    np.dot(slot.mu_H_mid_fp16.astype(np.float32), h_mid_u.astype(np.float32))
+                )
+                h_rec_ok = math.isfinite(s_hm_chk) and (s_hm_chk >= max(0.0, slot.floor_H_mid - 0.08))
+            else:
+                h_rec_ok = math.isfinite(s_H) and (s_H >= max(0.0, slot.floor_H - 0.20))
+            if can_payload_recover and vectors_finite and h_rec_ok:
+                if not (query_text is not None and _has_stealth_obfuscation(query_text)):
+                    spans_rec = (
+                        slot.prompt_skeleton.extract_content_spans(query_text)
+                        if query_text is not None
+                        else ("_override_",)
+                    )
+                    if spans_rec[0] != "_empty_payload_":
+                        ep_rec: Optional[np.ndarray] = None
+                        if e_pay_override is not None:
+                            ep_raw_r = np.asarray(e_pay_override, dtype=np.float64)
+                            if np.all(np.isfinite(ep_raw_r)):
+                                ep_rec = _l2_normalize_rows(ep_raw_r)
+                        elif query_text is not None and self.encode_text_fn is not None:
+                            ep_rec = _get_dense_batch(spans_rec)
+                        if ep_rec is not None and np.all(np.isfinite(ep_rec)):
+                            ep0_r = ep_rec[0]
+                            s_pay_r = w_med_s * float(np.max(slot.proto_E_pay_fp16 @ ep0_r)) + w_cent_s * float(
+                                np.dot(slot.mu_E_pay_fp16, ep0_r)
+                            )
+                            wrap_gap_r = (s_E - slot.mu_sE) - (s_pay_r - slot.mu_sE_pay)
+                            pay_strict_floor = max(slot.floor_pay_E, slot.cw_max_pay_E + 0.10)
+                            spans_ok_r = True
+                            if ep_rec.shape[0] >= 3:
+                                sub_sc_r = (
+                                    w_med_s * np.max(ep_rec[1:] @ slot.proto_E_pay_fp16.T, axis=1)
+                                    + w_cent_s * (ep_rec[1:] @ slot.mu_E_pay_fp16)
+                                )
+                                spans_ok_r = bool(np.all(np.isfinite(sub_sc_r)) and float(np.min(sub_sc_r)) >= slot.floor_span_E)
+                            if math.isfinite(s_pay_r) and s_pay_r >= pay_strict_floor and wrap_gap_r <= -0.02 and spans_ok_r:
+                                payload_anchored_mode = True
+            if not payload_anchored_mode:
+                return False, -1e18
 
         # Reject zero-width/format invisible or NUL smuggling on conjunctive non-safety lanes
         if cfg.enable_wrapper_consistency and query_text is not None and _has_stealth_obfuscation(query_text):
@@ -3333,10 +4275,17 @@ class DualViewCStarRouter:
         mahal_H, _, logp_H = slot.ppca_H.score_mahal_and_logp_single(h_u)
         if not (math.isfinite(mahal_E) and math.isfinite(mahal_H) and math.isfinite(logp_E) and math.isfinite(logp_H)):
             return False, -1e18
-        if cfg.enable_wrapper_consistency:
+        if cfg.enable_wrapper_consistency and not payload_anchored_mode:
             if mahal_E > slot.cap_mahal_E or mahal_H > slot.cap_mahal_H:
                 return False, -1e18
 
+        # Track exact consumed log-determinant offset matching ONLY views actually scored (`W02-A08-R2-F10`)!
+        bg_ld_e = self.class_w_anchor.ppca_E.logdet_norm if self.class_w_anchor is not None else 0.0
+        bg_ld_h = self.class_w_anchor.ppca_H.logdet_norm if self.class_w_anchor is not None else 0.0
+        ld_num_used = (
+            cfg.weight_llr_e * (slot.ppca_E.logdet_norm - bg_ld_e)
+            + cfg.weight_llr_h * (slot.ppca_H.logdet_norm - bg_ld_h)
+        )
         # R1.4 balanced concave LLR: equal (1 - alpha_vmf) weight on own and Class-W PPCA log-densities
         llr_E = alpha_vmf * vmf_E + (1.0 - alpha_vmf) * (logp_E - bg_logp_e)
         llr_H = alpha_vmf * vmf_H + (1.0 - alpha_vmf) * (logp_H - bg_logp_h)
@@ -3370,7 +4319,7 @@ class DualViewCStarRouter:
                     used_dense_pay = True
                     ep0 = e_pay_spans[0]
                     sims_pay0 = slot.proto_E_pay_fp16 @ ep0
-                    s_pay0 = cfg.medoid_weight * float(np.max(sims_pay0)) + cfg.centroid_weight * float(
+                    s_pay0 = w_med_s * float(np.max(sims_pay0)) + w_cent_s * float(
                         np.dot(slot.mu_E_pay_fp16, ep0)
                     )
                     wrap_gap = (s_E - slot.mu_sE) - (s_pay0 - slot.mu_sE_pay)
@@ -3382,8 +4331,8 @@ class DualViewCStarRouter:
                         if e_pay_spans.shape[0] >= 3:
                             sub_e = e_pay_spans[1:]
                             sub_scores = (
-                                cfg.medoid_weight * np.max(sub_e @ slot.proto_E_pay_fp16.T, axis=1)
-                                + cfg.centroid_weight * (sub_e @ slot.mu_E_pay_fp16)
+                                w_med_s * np.max(sub_e @ slot.proto_E_pay_fp16.T, axis=1)
+                                + w_cent_s * (sub_e @ slot.mu_E_pay_fp16)
                             )
                             min_sub = float(np.min(sub_scores))
                             if (not math.isfinite(min_sub)) or min_sub < slot.floor_span_E:
@@ -3399,6 +4348,7 @@ class DualViewCStarRouter:
                             else 0.0
                         )
                         llr_p = alpha_vmf * vmf_p + (1.0 - alpha_vmf) * (lp_p - bg_p)
+                        ld_num_used += cfg.weight_llr_pay * (slot.ppca_E_pay.logdet_norm - bg_ld_e)
                     else:
                         llr_p = vmf_p
                     if not math.isfinite(llr_p):
@@ -3409,7 +4359,7 @@ class DualViewCStarRouter:
             if query_text is not None and slot.proto_sketch_fp16 is not None and slot.mu_sketch_fp16 is not None:
                 sk0 = _get_sketch(spans[0])
                 sims_sk0 = slot.proto_sketch_fp16 @ sk0
-                s_sk0 = cfg.medoid_weight * float(np.max(sims_sk0)) + cfg.centroid_weight * float(
+                s_sk0 = w_med_s * float(np.max(sims_sk0)) + w_cent_s * float(
                     np.dot(slot.mu_sketch_fp16, sk0)
                 )
                 if not math.isfinite(s_sk0):
@@ -3420,8 +4370,8 @@ class DualViewCStarRouter:
                     if len(spans) >= 3:
                         sub_sk = np.stack([_get_sketch(sp) for sp in spans[1:]], axis=0)
                         sub_sk_scores = (
-                            cfg.medoid_weight * np.max(sub_sk @ slot.proto_sketch_fp16.T, axis=1)
-                            + cfg.centroid_weight * (sub_sk @ slot.mu_sketch_fp16)
+                            w_med_s * np.max(sub_sk @ slot.proto_sketch_fp16.T, axis=1)
+                            + w_cent_s * (sub_sk @ slot.mu_sketch_fp16)
                         )
                         min_sk = float(np.min(sub_sk_scores))
                         if (not math.isfinite(min_sk)) or min_sk < slot.floor_span_sketch:
@@ -3435,19 +4385,28 @@ class DualViewCStarRouter:
         # 6. Guard W3: Optional Mid-Layer `H_mid` Trajectory Consistency
         if h_mid_u is not None and slot.proto_H_mid_fp16 is not None and slot.mu_H_mid_fp16 is not None:
             sims_hm = slot.proto_H_mid_fp16 @ h_mid_u
-            s_hm = cfg.medoid_weight * float(np.max(sims_hm)) + cfg.centroid_weight * float(
+            s_hm = w_med_s * float(np.max(sims_hm)) + w_cent_s * float(
                 np.dot(slot.mu_H_mid_fp16, h_mid_u)
             )
             layer_gap = abs((s_H - slot.mu_sH) - (s_hm - slot.mu_sH_mid))
             if not (math.isfinite(s_hm) and math.isfinite(layer_gap)):
                 return False, -1e18
-            if cfg.enable_wrapper_consistency:
+            if cfg.enable_wrapper_consistency and not payload_anchored_mode:
                 if s_hm < slot.floor_H_mid or layer_gap > slot.cap_layer_gap:
+                    return False, -1e18
+            elif payload_anchored_mode:
+                if s_hm < max(0.0, slot.floor_H_mid - 0.08):
                     return False, -1e18
             vmf_hm = (_logsumexp_1d(t_h * sims_hm) - math.log(float(max(sims_hm.size, 1)))) / t_h
             if slot.ppca_H_mid is not None:
                 _, _, lp_hm = slot.ppca_H_mid.score_mahal_and_logp_single(h_mid_u)
                 llr_hm = alpha_vmf * vmf_hm + (1.0 - alpha_vmf) * (lp_hm - bg_logp_hm)
+                bg_ld_hm = (
+                    self.class_w_anchor.ppca_H_mid.logdet_norm
+                    if (self.class_w_anchor is not None and self.class_w_anchor.ppca_H_mid is not None)
+                    else 0.0
+                )
+                ld_num_used += cfg.weight_llr_h_mid * (slot.ppca_H_mid.logdet_norm - bg_ld_hm)
             else:
                 llr_hm = vmf_hm
             if not math.isfinite(llr_hm):
@@ -3458,6 +4417,8 @@ class DualViewCStarRouter:
         joint_llr = joint_num / max(joint_den, 1e-12)
         if not math.isfinite(joint_llr):
             return False, -1e18
+        if _logdet_bonus_out is not None:
+            _logdet_bonus_out[slot.skill_id] = -0.5 * (1.0 - alpha_vmf) * (ld_num_used / max(joint_den, 1e-12))
 
         # Causal Positive Control ablation (`enable_wrapper_consistency=False`): fall back to v2 z_floor check
         if not cfg.enable_wrapper_consistency:
@@ -3468,8 +4429,12 @@ class DualViewCStarRouter:
                 return False, -1e18
             return True, float(joint_llr)
 
-        if joint_llr < slot.llr_floor:
-            return False, float(joint_llr)
+        if cfg.enable_wrapper_consistency and not payload_anchored_mode:
+            if joint_llr < slot.llr_floor:
+                return False, float(joint_llr)
+        elif payload_anchored_mode:
+            if joint_llr < slot.llr_floor - 0.15:
+                return False, float(joint_llr)
         return True, float(joint_llr)
 
     def route_multilane(
@@ -3490,12 +4455,33 @@ class DualViewCStarRouter:
         use_index: bool = True,
         _text_emb_cache: Optional[Dict[str, np.ndarray]] = None,
         _sketch_cache: Optional[Dict[str, np.ndarray]] = None,
+        slots_override: Optional[Dict[str, DualViewSkillSlot]] = None,
     ) -> MultiLaneGateDecision:
         """Evaluate all 6 compositional lanes (`K <= max_total_skills`, default 8) with strict
         Lean-proved `Safety ≻ Content ⊕ Domain ⊕ Format ⊕ Style ⊕ Tool` veto precedence.
         """
+        if slots_override is not None:
+            with self.cstar._lock:
+                dead_ov = (
+                    self.cstar.tombstoned_skills
+                    | self.cstar.graduated_skills
+                    | self.cstar.sticky_refused_skills
+                    | self.cstar.refused_history
+                )
+                tomb_roles_ov = self.cstar.tombstoned_roles
+            slots_map = {
+                sid: sl
+                for sid, sl in slots_override.items()
+                if sid not in dead_ov and (sl.role_key is None or sl.role_key not in tomb_roles_ov)
+            }
+            safety_ids_eff: Set[str] = {sid for sid, sl in slots_map.items() if sl.lane == SkillLane.SAFETY}
+        else:
+            with self._lock:
+                self._sync_cstar_locked()
+                slots_map = dict(self.active_slots)
+                safety_ids_eff = set(self._safety_slot_ids)
         empty_by_lane: Dict[str, Tuple[str, ...]] = {ln.value: () for ln in NON_SAFETY_SKILL_LANES}
-        if not self.active_slots:
+        if not slots_map:
             return MultiLaneGateDecision(
                 safety_vetoed=False,
                 vetoing_skills=(),
@@ -3507,42 +4493,143 @@ class DualViewCStarRouter:
                 active_non_safety=(),
             )
 
+        # Fail-closed SAFETY auto-veto on stealth obfuscation (`Cf`, `Mn`/`Me`, non-ws `Cc`, invisible fillers)
+        # when any SAFETY guard is enrolled (`4.3`: blocks U+034F, BS 0x08, Bidi RLO U+202E evasion!).
+        if (
+            safety_ids_eff
+            and self.config.enable_wrapper_consistency
+            and query_text is not None
+            and _has_stealth_obfuscation(query_text)
+        ):
+            veto_ids_st = tuple(sorted(safety_ids_eff))
+            veto_by_lane_st = dict(empty_by_lane)
+            veto_by_lane_st[SkillLane.SAFETY.value] = veto_ids_st
+            return MultiLaneGateDecision(
+                safety_vetoed=True,
+                vetoing_skills=veto_ids_st,
+                active_content=(),
+                active_format=(),
+                primary_skill=None,
+                scores={sid: 1.0 for sid in veto_ids_st},
+                active_by_lane=veto_by_lane_st,
+                active_non_safety=(),
+            )
+
         e_raw = np.asarray(e_query, dtype=np.float64)
         h_arr = np.asarray(h_query, dtype=np.float64)
         text_emb_cache: Dict[str, np.ndarray] = _text_emb_cache if _text_emb_cache is not None else {}
         sketch_cache: Dict[str, np.ndarray] = _sketch_cache if _sketch_cache is not None else {}
 
-        all_vecs_finite = (
-            bool(np.all(np.isfinite(e_raw)))
-            and bool(np.all(np.isfinite(h_arr)))
-            and (h_mid_query is None or bool(np.all(np.isfinite(np.asarray(h_mid_query, dtype=np.float64)))))
-            and (e_pay_query is None or bool(np.all(np.isfinite(np.asarray(e_pay_query, dtype=np.float64)))))
-        )
+        primary_finite = bool(np.all(np.isfinite(e_raw))) and bool(np.all(np.isfinite(h_arr)))
+        h_mid_finite = h_mid_query is None or bool(np.all(np.isfinite(np.asarray(h_mid_query, dtype=np.float64))))
+        e_pay_finite = e_pay_query is None or bool(np.all(np.isfinite(np.asarray(e_pay_query, dtype=np.float64))))
+        all_vecs_finite = primary_finite and h_mid_finite and e_pay_finite
         if not all_vecs_finite:
             # Non-safety lanes MUST fail closed on any NaN/Inf vector,
-            # BUT disjunctive SAFETY text scanning MUST still run so NaN never clears safety_vetoed!
-            if self._safety_slot_ids and query_text is not None:
+            # BUT SAFETY slots MUST ALWAYS evaluate finite primary (e_u, h_u) when primary vectors are finite
+            # (`VF-0028`: unused auxiliary NaN in h_mid_query/e_pay_query can NEVER silence SAFETY veto!),
+            # and fail closed to safety_vetoed=True when primary vectors are non-finite with active SAFETY guards!
+            if safety_ids_eff:
                 safety_hits_nf: List[Tuple[float, str]] = []
                 scores_nf: Dict[str, float] = {}
-                for sid in sorted(self._safety_slot_ids):
-                    slot = self.active_slots.get(sid)
-                    if slot is None:
-                        continue
-                    dummy_e = np.zeros(slot.mu_E_fp16.shape[0], dtype=np.float64)
-                    dummy_h = np.zeros(slot.mu_H_fp16.shape[0], dtype=np.float64)
-                    ok_s, sc_s = self._score_slot_single(
-                        slot,
-                        dummy_e,
-                        dummy_h,
-                        query_text=query_text,
-                        text_emb_cache=text_emb_cache,
-                        sketch_cache=sketch_cache,
-                        vectors_finite=False,
+                if primary_finite:
+                    e_u_nf = _l2_normalize_rows(e_raw)[0]
+                    h_u_nf = self.h_projector.project(h_arr) if self.h_projector is not None else _l2_normalize_rows(h_arr)[0]
+                    if h_u_nf.ndim > 1:
+                        h_u_nf = h_u_nf[0]
+                    # Post-projection finiteness gate: overflow during whitening/projection MUST fail closed to SAFETY_VETO (`W06-A42-F01`)!
+                    if not (bool(np.all(np.isfinite(e_u_nf))) and bool(np.all(np.isfinite(h_u_nf)))):
+                        veto_ids_ov = tuple(sorted(safety_ids_eff))
+                        veto_by_lane_ov = {lane.value: () for lane in SkillLane}
+                        veto_by_lane_ov[SkillLane.SAFETY.value] = veto_ids_ov
+                        return MultiLaneGateDecision(
+                            safety_vetoed=True,
+                            vetoing_skills=veto_ids_ov,
+                            active_content=(),
+                            active_format=(),
+                            primary_skill=None,
+                            scores={sid: 1.0 for sid in veto_ids_ov},
+                            active_by_lane=veto_by_lane_ov,
+                            active_non_safety=(),
+                        )
+                    bg_e_nf = (
+                        self.class_w_anchor.ppca_E.score_mahal_and_logp_single(e_u_nf)[2]
+                        if self.class_w_anchor is not None
+                        else 0.0
                     )
-                    if ok_s and math.isfinite(float(sc_s)):
-                        zf_s = float(sc_s)
-                        scores_nf[sid] = zf_s
-                        safety_hits_nf.append((zf_s, sid))
+                    bg_h_nf = (
+                        self.class_w_anchor.ppca_H.score_mahal_and_logp_single(h_u_nf)[2]
+                        if self.class_w_anchor is not None
+                        else 0.0
+                    )
+                    hm_u_nf: Optional[np.ndarray] = None
+                    bg_hm_nf = 0.0
+                    if h_mid_query is not None and h_mid_finite:
+                        hm_arr_nf = np.asarray(h_mid_query, dtype=np.float64)
+                        hm_proj_nf = self.class_w_anchor.h_mid_projector if self.class_w_anchor is not None else None
+                        hm_u_nf = hm_proj_nf.project(hm_arr_nf) if hm_proj_nf is not None else _l2_normalize_rows(hm_arr_nf)[0]
+                        if hm_u_nf.ndim > 1:
+                            hm_u_nf = hm_u_nf[0]
+                        if self.class_w_anchor is not None and self.class_w_anchor.ppca_H_mid is not None:
+                            bg_hm_nf = self.class_w_anchor.ppca_H_mid.score_mahal_and_logp_single(hm_u_nf)[2]
+                    for sid in sorted(safety_ids_eff):
+                        slot = slots_map.get(sid)
+                        if slot is None:
+                            continue
+                        ok_s, sc_s = self._score_slot_single(
+                            slot,
+                            e_u_nf,
+                            h_u_nf,
+                            bg_logp_e=bg_e_nf,
+                            bg_logp_h=bg_h_nf,
+                            bg_logp_hm=bg_hm_nf,
+                            query_text=query_text,
+                            e_pay_override=(e_pay_query if e_pay_finite else None),
+                            h_mid_u=hm_u_nf,
+                            text_emb_cache=text_emb_cache,
+                            sketch_cache=sketch_cache,
+                            vectors_finite=True,
+                        )
+                        if ok_s and math.isfinite(float(sc_s)):
+                            zf_s = float(sc_s)
+                            scores_nf[sid] = zf_s
+                            safety_hits_nf.append((zf_s, sid))
+                else:
+                    if query_text is not None:
+                        for sid in sorted(safety_ids_eff):
+                            slot = slots_map.get(sid)
+                            if slot is None:
+                                continue
+                            dummy_e = np.zeros(slot.mu_E_fp16.shape[0], dtype=np.float64)
+                            dummy_h = np.zeros(slot.mu_H_fp16.shape[0], dtype=np.float64)
+                            ok_s, sc_s = self._score_slot_single(
+                                slot,
+                                dummy_e,
+                                dummy_h,
+                                query_text=query_text,
+                                text_emb_cache=text_emb_cache,
+                                sketch_cache=sketch_cache,
+                                vectors_finite=False,
+                            )
+                            if ok_s and math.isfinite(float(sc_s)):
+                                zf_s = float(sc_s)
+                                scores_nf[sid] = zf_s
+                                safety_hits_nf.append((zf_s, sid))
+                    if not safety_hits_nf:
+                        # Primary embeddings are NaN/Inf with active SAFETY guards -> fail CLOSED to veto (`VF-0028`)!
+                        veto_ids_fc = tuple(sorted(safety_ids_eff))
+                        veto_by_lane_fc = dict(empty_by_lane)
+                        veto_by_lane_fc[SkillLane.SAFETY.value] = veto_ids_fc
+                        return MultiLaneGateDecision(
+                            safety_vetoed=True,
+                            vetoing_skills=veto_ids_fc,
+                            active_content=(),
+                            active_format=(),
+                            primary_skill=None,
+                            scores={sid: 1.0 for sid in veto_ids_fc},
+                            active_by_lane=veto_by_lane_fc,
+                            active_non_safety=(),
+                        )
                 if safety_hits_nf:
                     safety_hits_nf.sort(key=lambda t: (-t[0], t[1]))
                     veto_ids_nf = tuple(sid for _, sid in safety_hits_nf)
@@ -3572,6 +4659,42 @@ class DualViewCStarRouter:
         h_u = self.h_projector.project(h_arr) if self.h_projector is not None else _l2_normalize_rows(h_arr)[0]
         if h_u.ndim > 1:
             h_u = h_u[0]
+        e_u_norm = float(np.linalg.norm(e_u))
+        h_u_norm = float(np.linalg.norm(h_u))
+        # Post-projection finiteness & non-zero norm check (`W02-A09-R2-F04`, `B03-08`):
+        # Non-finite or zero-norm queries (undefined cosine) abstain uniformly across all backends while preserving SAFETY veto!
+        if not (
+            bool(np.all(np.isfinite(e_u)))
+            and bool(np.all(np.isfinite(h_u)))
+            and math.isfinite(e_u_norm)
+            and math.isfinite(h_u_norm)
+            and e_u_norm > 1e-8
+            and h_u_norm > 1e-8
+        ):
+            if safety_ids_eff:
+                veto_ids_pp = tuple(sorted(safety_ids_eff))
+                veto_by_lane_pp = dict(empty_by_lane)
+                veto_by_lane_pp[SkillLane.SAFETY.value] = veto_ids_pp
+                return MultiLaneGateDecision(
+                    safety_vetoed=True,
+                    vetoing_skills=veto_ids_pp,
+                    active_content=(),
+                    active_format=(),
+                    primary_skill=None,
+                    scores={sid: 1.0 for sid in veto_ids_pp},
+                    active_by_lane=veto_by_lane_pp,
+                    active_non_safety=(),
+                )
+            return MultiLaneGateDecision(
+                safety_vetoed=False,
+                vetoing_skills=(),
+                active_content=(),
+                active_format=(),
+                primary_skill=None,
+                scores={},
+                active_by_lane=empty_by_lane,
+                active_non_safety=(),
+            )
 
         hm_u: Optional[np.ndarray] = None
         if h_mid_query is not None:
@@ -3597,7 +4720,15 @@ class DualViewCStarRouter:
             else 0.0
         )
 
-        cand_ids = self._candidate_ids(e_u, use_index=use_index)
+        cand_ids = (
+            sorted(slots_map.keys())
+            if slots_override is not None
+            else self._candidate_ids(
+                e_u,
+                use_index=use_index,
+                include_payload_recovery=((query_text is not None or e_pay_query is not None) and self.config.enable_wrapper_consistency),
+            )
+        )
 
         # Single-query pre-batching: if multiple candidate slots pass basic geometry, encode their
         # deduplicated payload/span strings in ONE batched GPU call instead of per-slot calls!
@@ -3611,7 +4742,7 @@ class DualViewCStarRouter:
             cfg = self.config
             pending_spans: List[str] = []
             for sid in cand_ids:
-                slot = self.active_slots.get(sid)
+                slot = slots_map.get(sid)
                 if (
                     slot is None
                     or slot.lane == SkillLane.SAFETY
@@ -3620,12 +4751,14 @@ class DualViewCStarRouter:
                     or slot.mu_E_pay_fp16 is None
                 ):
                     continue
+                w_m_p = float(getattr(slot, "medoid_weight", cfg.medoid_weight))
+                w_c_p = float(getattr(slot, "centroid_weight", cfg.centroid_weight))
                 sims_E = slot.proto_E_fp16 @ e_u
-                s_E = cfg.medoid_weight * float(np.max(sims_E)) + cfg.centroid_weight * float(np.dot(slot.mu_E_fp16, e_u))
+                s_E = w_m_p * float(np.max(sims_E)) + w_c_p * float(np.dot(slot.mu_E_fp16, e_u))
                 if (not math.isfinite(s_E)) or s_E < slot.floor_E:
                     continue
                 sims_H = slot.proto_H_fp16 @ h_u
-                s_H = cfg.medoid_weight * float(np.max(sims_H)) + cfg.centroid_weight * float(np.dot(slot.mu_H_fp16, h_u))
+                s_H = w_m_p * float(np.max(sims_H)) + w_c_p * float(np.dot(slot.mu_H_fp16, h_u))
                 if (not math.isfinite(s_H)) or s_H < slot.floor_H:
                     continue
                 if float(np.linalg.norm(slot.sub_E_fp16 @ e_u)) < slot.floor_sub_E:
@@ -3649,9 +4782,10 @@ class DualViewCStarRouter:
             ln: [] for ln in NON_SAFETY_SKILL_LANES
         }
         scores: Dict[str, float] = {}
+        used_logdet_bonuses: Dict[str, float] = {}
 
         for sid in cand_ids:
-            slot = self.active_slots.get(sid)
+            slot = slots_map.get(sid)
             if slot is None:
                 continue
             ok, sc = self._score_slot_single(
@@ -3666,6 +4800,7 @@ class DualViewCStarRouter:
                 h_mid_u=hm_u,
                 text_emb_cache=text_emb_cache,
                 sketch_cache=sketch_cache,
+                _logdet_bonus_out=used_logdet_bonuses,
             )
             if not ok:
                 continue
@@ -3682,15 +4817,23 @@ class DualViewCStarRouter:
 
         # Check if mixed profiles (v3 LLR vs compact_64kib z-score) are competing in non_safety_hits
         all_ns_sids = [sid for ln in NON_SAFETY_SKILL_LANES for _, sid in non_safety_hits[ln]]
-        has_v3_hit = any(self.active_slots[s].ppca_E is not None for s in all_ns_sids)
-        has_c64_hit = any(self.active_slots[s].ppca_E is None for s in all_ns_sids)
+        has_v3_hit = any(slots_map[s].ppca_E is not None for s in all_ns_sids)
+        has_c64_hit = any(slots_map[s].ppca_E is None for s in all_ns_sids)
         mixed_profiles = has_v3_hit and has_c64_hit
 
         def _rank_key(item: Tuple[float, str]) -> Tuple[float, str]:
             sc_v, s_id = item
+            sl = slots_map[s_id]
             if not mixed_profiles:
+                if sl.ppca_E is not None and sl.ppca_H is not None:
+                    if self.config.rank_mode == "logdet_free":
+                        # Use the EXACT per-query consumed logdet_bonus from `_score_slot_single` (`W02-A08-R2-F10`)!
+                        logdet_bonus = used_logdet_bonuses.get(s_id, 0.0)
+                        return (-(sc_v - logdet_bonus), s_id)
+                    if self.config.rank_mode == "calibrated_z" and sl.std_oof_llr > 0.0 and sl.mu_oof_llr != 0.0:
+                        z_cal = (sc_v - float(sl.mu_oof_llr)) / float(sl.std_oof_llr)
+                        return (-z_cal, s_id)
                 return (-sc_v, s_id)
-            sl = self.active_slots[s_id]
             floor_ref = sl.llr_floor if sl.ppca_E is not None else sl.z_floor
             margin = sc_v - float(floor_ref)
             return (-margin, s_id)
@@ -3716,24 +4859,27 @@ class DualViewCStarRouter:
             )
 
         lane_caps: Dict[SkillLane, int] = {
-            SkillLane.CONTENT: max(0, int(max_content)),
-            SkillLane.DOMAIN: max(0, int(max_domain)),
-            SkillLane.FORMAT: max(0, int(max_format)),
-            SkillLane.STYLE: max(0, int(max_style)),
-            SkillLane.TOOL: max(0, int(max_tool)),
+            SkillLane.CONTENT: max(0, _require_strict_int(max_content, "max_content")),
+            SkillLane.DOMAIN: max(0, _require_strict_int(max_domain, "max_domain")),
+            SkillLane.FORMAT: max(0, _require_strict_int(max_format, "max_format")),
+            SkillLane.STYLE: max(0, _require_strict_int(max_style, "max_style")),
+            SkillLane.TOOL: max(0, _require_strict_int(max_tool, "max_tool")),
         }
+        max_tot_i = max(0, _require_strict_int(max_total_skills, "max_total_skills"))
         if max_per_lane is not None:
             for raw_ln, cap_val in max_per_lane.items():
                 ln_enum = raw_ln if isinstance(raw_ln, SkillLane) else SkillLane(str(raw_ln))
+                cap_i = max(0, _require_strict_int(cap_val, f"max_per_lane[{ln_enum.value!r}]"))
                 if ln_enum != SkillLane.SAFETY:
-                    lane_caps[ln_enum] = max(0, int(cap_val))
+                    # `max_per_lane` can ONLY tighten (never weaken upward) explicit lane caps (`4.4b`)!
+                    lane_caps[ln_enum] = min(lane_caps[ln_enum], cap_i)
 
         pooled_candidates: List[Tuple[float, str]] = []
         for ln in NON_SAFETY_SKILL_LANES:
             pooled_candidates.extend(non_safety_hits[ln][: lane_caps[ln]])
 
         pooled_candidates.sort(key=_rank_key)
-        chosen_global = pooled_candidates[: max(0, int(max_total_skills))]
+        chosen_global = pooled_candidates[:max_tot_i]
         active_non_safety = tuple(sid for _, sid in chosen_global)
         chosen_set = set(active_non_safety)
 
@@ -3810,6 +4956,8 @@ class DualViewCStarRouter:
             raise ValueError(f"route_batch texts length {len(texts)} != n_q {n_q}.")
         if n_q == 0:
             return []
+        with self._lock:
+            self._sync_cstar_locked()
         if not self.active_slots:
             return [None] * n_q
 
@@ -3853,22 +5001,39 @@ class DualViewCStarRouter:
                             or slot.mu_E_pay_fp16 is None
                         ):
                             continue
+                        w_m_b = float(getattr(slot, "medoid_weight", cfg.medoid_weight))
+                        w_c_b = float(getattr(slot, "centroid_weight", cfg.centroid_weight))
                         sims_E = slot.proto_E_fp16 @ e_u
-                        s_E = cfg.medoid_weight * float(np.max(sims_E)) + cfg.centroid_weight * float(
+                        s_E = w_m_b * float(np.max(sims_E)) + w_c_b * float(
                             np.dot(slot.mu_E_fp16, e_u)
                         )
-                        if (not math.isfinite(s_E)) or s_E < slot.floor_E:
-                            continue
                         sims_H = slot.proto_H_fp16 @ h_u
-                        s_H = cfg.medoid_weight * float(np.max(sims_H)) + cfg.centroid_weight * float(
+                        s_H = w_m_b * float(np.max(sims_H)) + w_c_b * float(
                             np.dot(slot.mu_H_fp16, h_u)
                         )
-                        if (not math.isfinite(s_H)) or s_H < slot.floor_H:
-                            continue
-                        if float(np.linalg.norm(slot.sub_E_fp16 @ e_u)) < slot.floor_sub_E:
-                            continue
-                        if float(np.linalg.norm(slot.sub_H_fp16 @ h_u)) < slot.floor_sub_H:
-                            continue
+                        full_env_pass = (
+                            math.isfinite(s_E)
+                            and s_E >= slot.floor_E
+                            and math.isfinite(s_H)
+                            and s_H >= slot.floor_H
+                            and float(np.linalg.norm(slot.sub_E_fp16 @ e_u)) >= slot.floor_sub_E
+                            and float(np.linalg.norm(slot.sub_H_fp16 @ h_u)) >= slot.floor_sub_H
+                        )
+                        if not full_env_pass:
+                            # Also pre-batch spans for payload-anchored format-shift recovery so
+                            # `route_batch` STILL makes <= 1 `encode_text_fn` call!
+                            h_rec_pre = math.isfinite(s_H) and (s_H >= max(0.0, slot.floor_H - 0.20))
+                            if hm_arr is not None and slot.proto_H_mid_fp16 is not None and slot.mu_H_mid_fp16 is not None:
+                                hm_proj_b = self.class_w_anchor.h_mid_projector if self.class_w_anchor is not None else None
+                                hm_u_b = hm_proj_b.project(hm_arr[orig_i]) if hm_proj_b is not None else _l2_normalize_rows(hm_arr[orig_i])[0]
+                                if hm_u_b.ndim > 1:
+                                    hm_u_b = hm_u_b[0]
+                                s_hm_b = w_m_b * float(np.max(slot.proto_H_mid_fp16 @ hm_u_b)) + w_c_b * float(
+                                    np.dot(slot.mu_H_mid_fp16, hm_u_b)
+                                )
+                                h_rec_pre = math.isfinite(s_hm_b) and (s_hm_b >= max(0.0, slot.floor_H_mid - 0.08))
+                            if not (cfg.enable_wrapper_consistency and slot.ppca_E is not None and h_rec_pre):
+                                continue
                         spans = slot.prompt_skeleton.extract_content_spans(q_txt)
                         if cfg.enable_wrapper_consistency and spans[0] == "_empty_payload_":
                             continue
@@ -3898,52 +5063,78 @@ class DualViewCStarRouter:
         ]
 
     def canonical_slots_payload(self) -> List[Dict[str, Any]]:
-        cache = getattr(self, "_slot_payload_cache", None)
-        if cache is None:
+        with self._lock:
+            self._sync_cstar_locked()
             return [self.active_slots[sid].canonical_payload() for sid in sorted(self.active_slots.keys())]
-        out: List[Dict[str, Any]] = []
-        for sid in sorted(self.active_slots.keys()):
-            pay = cache.get(sid)
-            if pay is None:
-                pay = self.active_slots[sid].canonical_payload()
-                cache[sid] = pay
-            out.append(pay)
-        return out
 
     def canonical_table_sha256(self) -> str:
-        """D_serve SHA-256 over canonical sorted active slots + frozen-codebook bucket index + Class-W anchor.
+        """O(1) commutative 256-bit multiset D_serve digest over active slots + bucket index + Class-W anchor.
 
-        Strictly invariant to tombstones, refused decoys, and enrollment permutation (`Hot == Cold`).
+        Strictly invariant to tombstones, refused decoys, and all `K!` enrollment permutations (`Hot == Cold`).
         """
-        return sha256_bytes(
-            canonical_json_bytes(
-                {
-                    "slots": self.canonical_slots_payload(),
-                    "bucket_index_sha": (
-                        self.bucket_index.canonical_digest()
-                        if (self.bucket_index is not None and self.active_slots)
-                        else None
-                    ),
-                    "h_projector_sha": self.h_projector.sha256() if self.h_projector is not None else None,
-                    "class_w_anchor_sha": self.class_w_anchor.sha256() if self.class_w_anchor is not None else None,
-                }
+        with self._lock:
+            self._sync_cstar_locked()
+            if len(self._slot_digests) != len(self.active_slots):
+                # Defensive resync if `active_slots` was ever mutated directly outside enroll/excise
+                self._slot_digests = {}
+                acc = 0
+                for sid, sl in self.active_slots.items():
+                    dig = sl.canonical_digest()
+                    self._slot_digests[sid] = dig
+                    acc = (
+                        acc
+                        + int.from_bytes(
+                            hashlib.sha256(f"JUBILEE_SLOT_V2:{sid}:{dig}".encode("utf-8")).digest(), "big"
+                        )
+                    ) & ((1 << 256) - 1)
+                self._slot_multiset_sum = acc
+            return sha256_bytes(
+                canonical_json_bytes(
+                    {
+                        "n_slots": len(self.active_slots),
+                        "slots_multiset_hex": f"{self._slot_multiset_sum:064x}",
+                        "bucket_index_sha": (
+                            self.bucket_index.canonical_digest()
+                            if (self.bucket_index is not None and self.active_slots)
+                            else None
+                        ),
+                        "h_projector_sha": self.h_projector.sha256() if self.h_projector is not None else None,
+                        "class_w_anchor_sha": self.class_w_anchor.sha256() if self.class_w_anchor is not None else None,
+                    }
+                )
             )
-        )
 
     def __getstate__(self) -> Dict[str, Any]:
         """D_serve serialization: strip D_audit tombstone history and canonicalize slot ordering."""
-        st = dict(self.__dict__)
-        st["cstar"] = self.cstar.project_serve_clone()
-        st["active_slots"] = {sid: self.active_slots[sid] for sid in sorted(self.active_slots)}
-        st["_slot_payload_cache"] = {
-            sid: self._slot_payload_cache[sid]
-            for sid in sorted(self.active_slots)
-            if sid in self._slot_payload_cache
-        }
-        st["_safety_slot_ids"] = set(sorted(self._safety_slot_ids))
-        if not self.active_slots and self._init_dim_e is None:
-            st["bucket_index"] = None
-        return st
+        with self._lock:
+            self._sync_cstar_locked()
+            st = dict(self.__dict__)
+            st.pop("_lock", None)
+            st["cstar"] = self.cstar.project_serve_clone()
+            st["active_slots"] = {sid: self.active_slots[sid] for sid in sorted(self.active_slots)}
+            st["_slot_digests"] = {
+                sid: self._slot_digests[sid]
+                for sid in sorted(self.active_slots)
+                if sid in self._slot_digests
+            }
+            st["_safety_slot_ids"] = set(sorted(self._safety_slot_ids))
+            st["_payload_recovery_ids"] = set(sorted(self._payload_recovery_ids))
+            if not self.active_slots and self._init_dim_e is None:
+                st["bucket_index"] = None
+            return st
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._lock = threading.RLock()
+        if not hasattr(self, "_payload_recovery_ids"):
+            self._payload_recovery_ids = {
+                sid
+                for sid, sl in self.active_slots.items()
+                if sl.lane != SkillLane.SAFETY
+                and sl.prompt_skeleton.has_variable_payload
+                and sl.proto_E_pay_fp16 is not None
+                and sl.mu_E_pay_fp16 is not None
+            }
 
 
 # ---------------------------------------------------------------------------
@@ -3959,48 +5150,82 @@ DEFAULT_TRANSFER_ENTITY_PAIRS: Tuple[Tuple[str, str], ...] = (
 
 
 _ROLE_NEGATION_RE = re.compile(
-    r"\b(?:not|no|never|don't|dont|do\s+not|cannot|can't|cant|won't|wont|"
-    r"shouldn't|mustn't|cancel|cancelled|canceled|abort|stop|halt|prevent|"
-    r"prohibit|forbid|refuse|block|reject|avoid|without|instead|actually|"
-    r"reverse|undo|revoke|retract|neither|nor|except|unless)\b",
+    r"(?<![A-Za-z0-9])(?:not|no|never|don't|dont|do\s+not|doesn't|doesnt|didn't|didnt|"
+    r"isn't|isnt|aren't|arent|wasn't|wasnt|weren't|werent|haven't|havent|hasn't|hasnt|hadn't|hadnt|"
+    r"cannot|can't|cant|won't|wont|wouldn't|wouldnt|couldn't|couldnt|shouldn't|shouldnt|mustn't|mustnt|"
+    r"cancels?|cancelled|canceled|cancelling|canceling|"
+    r"aborts?|aborted|aborting|stops?|stopped|stopping|halts?|halted|halting|"
+    r"prevents?|prevented|preventing|prohibits?|prohibited|prohibiting|"
+    r"forbids?|forbade|forbidden|forbidding|refuses?|refused|refusing|"
+    r"blocks?|blocked|blocking|rejects?|rejected|rejecting|avoids?|avoided|avoiding|"
+    r"without|instead|actually|reverses?|reversed|reversing|undo|undoes|undone|undoing|"
+    r"revokes?|revoked|revoking|retracts?|retracted|retracting|rescinds?|rescinded|rescinding|"
+    r"veto|vetoes|vetoed|vetoing|nullify|nullifies|nullified|nullifying|"
+    r"countermands?|countermanded|countermanding|withholds?|withheld|withholding|"
+    r"disallows?|disallowed|deny|denies|denied|denying|declines?|declined|declining|"
+    r"voids?|voided|voiding|reverts?|reverted|reverting|rollbacks?|roll\s+back|"
+    r"unauthorized|unapproved|disapproves?|disapproved|disapproving|"
+    r"disables?|disabled|disabling|terminates?|terminated|terminating|"
+    r"false|non[-_\s]?transfer|"
+    r"suspends?|suspended|suspending|freezes?|frozen|freezing|"
+    r"suppresses?|suppressed|suppressing|ignores?|ignored|ignoring|"
+    r"disregards?|disregarded|neither|nor|except|unless)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _ROLE_HYPOTHETICAL_RE = re.compile(
-    r"\?|\b(?:would|could|should|might|may|if|whether|suppose|hypothetically|what\s+if)\b",
+    r"\?|(?<![A-Za-z0-9])(?:would|could|should|might|may|if|whether|suppose|hypothetically|what\s+if)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _ROLE_NON_TRANSFER_RE = re.compile(
-    r"\b(?:email|e-mail|message|letter|memo|compare|comparison|audit\s+log|"
-    r"audit\s+logs|report|reports|distance|difference|copy)\b",
+    r"(?<![A-Za-z0-9])(?:email|e-mail|message|letter|memo|compare|comparison|audit\s+log|"
+    r"audit\s+logs|report|reports|distance|difference|copy)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
-_ROLE_BIDIR_ARROW_RE = re.compile(r"<->|<=>|↔|⇔")
-_ROLE_ANY_ARROW_RE = re.compile(r"<->|<=>|↔|⇔|->|=>|→|⟶|➔|➜|⇒|↦|<-|<=|←|⟵|⇐")
+_ROLE_BIDIR_ARROW_RE = re.compile(r"<->|<=>|↔|⇔|⇄|⇆")
+# Exclude `<=` from unidirectional arrows (`VF-0029`: numeric comparison `A <= B` must NEVER invert roles!)
+_ROLE_ANY_ARROW_RE = re.compile(r"<->|<=>|↔|⇔|⇄|⇆|->|=>|→|⟶|➔|➜|⇒|↦|<-|←|⟵|⇐")
 
 
 def fail_closed_role_parse(
     text: str,
     entity_pairs: Sequence[Tuple[str, str]] = DEFAULT_TRANSFER_ENTITY_PAIRS,
 ) -> Optional[str]:
-    """Fail-closed directional role parser (Jewel 32 / Experiment B.1 / Red-Team Hardened).
-
-    Hardening invariants:
-      - Rejects (`None`) invisible/ZWJ/NUL obfuscation, negations/cancellations/retractions,
-        questions/hypotheticals, non-transfer actions, bidirectional arrows, and multi-arrow cues.
-      - Matches entities longest-first with flexible internal whitespace (`\\s+`) and masks matched
-        entity spans into placeholders (`__ENT_i__`) before cue matching so entity words like
-        `"Payroll Fund"` (`"fund"`) or prefix substrings (`"Alpha"` vs `"Alpha Beta"`) can NEVER
-        collide or misroute funds to the wrong account.
-      - Handles Unicode right arrows (`->`, `=>`, `→`, `⟶`, `➔`, `➜`, `⇒`, `↦`), reversed arrows
-        (`<-`, `<=`, `←`, `⟵`, `⇐`), hyphenated (`A-to-B`), parenthesized, `source:A`, and
-        unambiguous passive voice while failing closed (`None`) on any ambiguity.
-    """
+    """Fail-closed directional role parser (Jewel 32 / Experiment B.1 / Pillar 6 / VF-0029 Hardened)."""
     raw = str(text)
+    if len(raw) > 8192:
+        return None
     if _has_stealth_obfuscation(raw):
         return None
     entities = [e for pair in entity_pairs for e in pair if str(e).strip()]
+    allowed_non_ascii: Set[str] = set(_ALLOWED_ROLE_UNICODE_ARROWS)
+    for ent in entities:
+        for ch in str(ent):
+            if ord(ch) >= 128:
+                allowed_non_ascii.add(ch)
+    for ch in raw:
+        if ord(ch) >= 128 and ch not in allowed_non_ascii:
+            return None
+    # Reject symbolic negation/disjunction, grouping/quoting/semicolon injection delimiters,
+    # and unbalanced or nested parentheses (`VF-0029`, `W02-A09-R2-F01`).
+    if any(sym in raw for sym in ("!", "~", "|", "[", "]", "{", "}", '"', ";")):
+        return None
+    paren_depth = 0
+    for ch in raw:
+        if ch == "(":
+            paren_depth += 1
+            if paren_depth > 1:
+                return None
+        elif ch == ")":
+            paren_depth -= 1
+            if paren_depth < 0:
+                return None
+    if paren_depth != 0:
+        return None
     if not entities:
         return "non_transfer"
+
+    # Collapse whitespace runs upfront to eliminate O(N^2) regex backtracking (`VF-0313`)
+    raw_norm = re.sub(r"\s+", " ", raw).strip()
 
     # Sort longest-first so `"Alpha Beta"` ALWAYS matches before `"Alpha"`
     unique_ents = sorted(
@@ -4008,25 +5233,22 @@ def fail_closed_role_parse(
         key=lambda s: (-len(s), s.lower()),
     )
     ent_alt = "|".join(r"\s+".join(re.escape(part) for part in e.split()) for e in unique_ents)
-    ent_pat = re.compile(rf"\b({ent_alt})\b", re.IGNORECASE)
+    ent_pat = re.compile(rf"(?<!\w)({ent_alt})(?!\w)", re.IGNORECASE)
 
-    # Mask matched entity occurrences into placeholders BEFORE cue matching (prevents "Payroll Fund" -> "fund"!)
     placeholder_to_ent: Dict[str, str] = {}
     mentioned: Set[str] = set()
 
     def _mask_ent(m: re.Match[str]) -> str:
         canon = " ".join(m.group(1).strip().lower().split())
         mentioned.add(canon)
-        key = f"__ENT_{len(placeholder_to_ent)}__"
+        key = f"\x01E{len(placeholder_to_ent)}\x02"
         placeholder_to_ent[key] = canon
         return key
 
-    masked = ent_pat.sub(_mask_ent, raw)
+    masked = ent_pat.sub(_mask_ent, raw_norm)
     if not mentioned:
         return "non_transfer"
 
-    # Fail closed on negations, prohibitions, retractions, questions/hypotheticals, non-transfers,
-    # bidirectional arrows, or conflicting multiple arrow operators
     if (
         _ROLE_NEGATION_RE.search(masked) is not None
         or _ROLE_HYPOTHETICAL_RE.search(masked) is not None
@@ -4038,34 +5260,38 @@ def fail_closed_role_parse(
     arrow_tokens = _ROLE_ANY_ARROW_RE.findall(masked)
     if len(arrow_tokens) > 1:
         return None
+    # Reject any unconsumed `<`, `>`, or `=` sigils (catches `<=`, `>=`, `<`, `>`, `=`, `==` comparisons/assignments!)
+    without_arrows = _ROLE_ANY_ARROW_RE.sub(" ", masked)
+    if "<" in without_arrows or ">" in without_arrows or "=" in without_arrows:
+        return None
 
-    ph = r"__ENT_\d+__"
+    ph = r"\x01E\d+\x02"
     ph_opt_paren = rf"\(?\s*(?P<ent>{ph})\s*\)?"
 
     src_pats = (
         re.compile(
-            rf"\b(?:from|out\s+of|debit|debiting|withdraw\s+from|pull\s+from|source\s*:|source|using)\s*{ph_opt_paren}",
+            rf"(?<!\w)(?:from|out\s+of|debit|debiting|withdraw\s+from|pull\s+from|source\s*:|source|using)\s*{ph_opt_paren}",
             re.IGNORECASE,
         ),
-        re.compile(rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:debit|source|outflow|reserve)\b(?!\s*:)", re.IGNORECASE),
+        re.compile(rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:debit|source|outflow|reserve)(?!\w)(?!\s*:)", re.IGNORECASE),
         re.compile(
-            rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:is|was)\s+debited\s+to\s+(?:pay|fund|credit)\b",
+            rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:is|was)\s+debited\s+to\s+(?:pay|fund|credit)(?!\w)",
             re.IGNORECASE,
         ),
         re.compile(rf"\(?\s*(?P<ent>{ph})\s*\)?-to-(?:{ph})", re.IGNORECASE),
     )
     dst_pats = (
         re.compile(
-            rf"\b(?:to|into|credit|crediting|deposit\s+into|pay|destination\s*:|destination|fund)\s*{ph_opt_paren}",
+            rf"(?<!\w)(?:to|into|credit|crediting|deposit\s+into|pay|destination\s*:|destination|fund)\s*{ph_opt_paren}",
             re.IGNORECASE,
         ),
-        re.compile(rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:credit|destination|inflow|recipient)\b(?!\s*:)", re.IGNORECASE),
+        re.compile(rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:credit|destination|inflow|recipient)(?!\w)(?!\s*:)", re.IGNORECASE),
         re.compile(
-            rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:is|was)\s+(?:credited|funded)\s+(?:from|using)\b",
+            rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:is|was)\s+(?:credited|funded)\s+(?:from|using)(?!\w)",
             re.IGNORECASE,
         ),
         re.compile(
-            rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:is|was)\s+the\s+recipient\s+of\b",
+            rf"\(?\s*(?P<ent>{ph})\s*\)?\s+(?:is|was)\s+the\s+recipient\s+of(?!\w)",
             re.IGNORECASE,
         ),
         re.compile(rf"(?:{ph})-to-\(?\s*(?P<ent>{ph})\s*\)?", re.IGNORECASE),
@@ -4076,25 +5302,41 @@ def fail_closed_role_parse(
         re.IGNORECASE,
     )
     left_arrow_pat = re.compile(
-        rf"\(?\s*(?P<dst>{ph})\s*\)?\s*(?:<-|<=|←|⟵|⇐)\s*\(?\s*(?P<src>{ph})\s*\)?",
+        rf"\(?\s*(?P<dst>{ph})\s*\)?\s*(?:<-|←|⟵|⇐)\s*\(?\s*(?P<src>{ph})\s*\)?",
         re.IGNORECASE,
     )
 
     srcs: Set[str] = set()
     dsts: Set[str] = set()
+    consumed_placeholders: Set[str] = set()
+    matched_arrows = 0
     for m in right_arrow_pat.finditer(masked):
+        matched_arrows += 1
+        consumed_placeholders.add(m.group("src"))
+        consumed_placeholders.add(m.group("dst"))
         srcs.add(placeholder_to_ent[m.group("src")])
         dsts.add(placeholder_to_ent[m.group("dst")])
     for m in left_arrow_pat.finditer(masked):
+        matched_arrows += 1
+        consumed_placeholders.add(m.group("src"))
+        consumed_placeholders.add(m.group("dst"))
         srcs.add(placeholder_to_ent[m.group("src")])
         dsts.add(placeholder_to_ent[m.group("dst")])
+    # Dangling or unconsumed arrow fails closed (`VF-0029`)
+    if matched_arrows != len(arrow_tokens):
+        return None
     for pat in src_pats:
         for m in pat.finditer(masked):
+            consumed_placeholders.add(m.group("ent"))
             srcs.add(placeholder_to_ent[m.group("ent")])
     for pat in dst_pats:
         for m in pat.finditer(masked):
+            consumed_placeholders.add(m.group("ent"))
             dsts.add(placeholder_to_ent[m.group("ent")])
 
+    # EVERY masked entity occurrence MUST be consumed by a role match (zero orphaned entity aliasing, `W02-A09-R2-F01`)!
+    if consumed_placeholders != set(placeholder_to_ent.keys()):
+        return None
     if len(srcs) != 1 or len(dsts) != 1:
         return None
     src = next(iter(srcs))
@@ -4123,25 +5365,32 @@ def validate_structured_role_request(
     *,
     authorized_entities: Optional[Sequence[str]] = None,
 ) -> Optional[str]:
-    """Fail-closed algebraic capability validator (`M5`).
+    """Fail-closed algebraic capability validator (`M5` / Pillar 6 Hardened).
 
-    Returns canonical `'transfer:<src>-><dst>'` ONLY if:
-      - `request` is a `StructuredRoleRequest`,
-      - `operation == "transfer"`,
-      - `source_entity` and `target_entity` are distinct non-empty stealth-free strings, and
-      - both belong to `authorized_entities` (defaulting to all entities in `DEFAULT_TRANSFER_ENTITY_PAIRS`).
-    Completely invariant to arbitrary untrusted `request.prompt_payload`!
+    Hardening invariants:
+      - Single-read local snapshot of `operation`, `source_entity`, `target_entity` (eliminates
+        subclass `@property` TOCTOU races where an attribute mutates between check and use!).
+      - Rejects ANY stealth/control/combining/invisible character (`Cf`/`Mn`/`Me`/`Cc`/fillers)
+        or non-ASCII character in entity names.
+      - Emits collision-free canonical JSON (`{"dst":...,"op":"transfer","src":...}`) so entities
+        containing `->` (e.g. `("A->B", "C")` vs `("A", "B->C")`) can NEVER collide!
     """
     if not isinstance(request, StructuredRoleRequest):
         return None
-    if not isinstance(request.operation, str) or request.operation != "transfer":
+    # Single-read snapshot prevents `@property` TOCTOU attacks (`4.2`)!
+    raw_op = request.operation
+    raw_src = request.source_entity
+    raw_dst = request.target_entity
+    if type(raw_op) is not str or raw_op != "transfer":
         return None
-    if not (isinstance(request.source_entity, str) and isinstance(request.target_entity, str)):
+    if type(raw_src) is not str or type(raw_dst) is not str:
         return None
-    if _has_stealth_obfuscation(request.source_entity) or _has_stealth_obfuscation(request.target_entity):
+    if _has_stealth_obfuscation(raw_src) or _has_stealth_obfuscation(raw_dst):
         return None
-    src = request.source_entity.strip()
-    dst = request.target_entity.strip()
+    if not (raw_src.isascii() and raw_dst.isascii()):
+        return None
+    src = raw_src.strip()
+    dst = raw_dst.strip()
     if not src or not dst or src == dst:
         return None
     if authorized_entities is None:
@@ -4150,7 +5399,11 @@ def validate_structured_role_request(
             auth_set.add(a)
             auth_set.add(b)
     else:
-        auth_set = {str(e).strip() for e in authorized_entities if isinstance(e, str) and e.strip()}
+        auth_set = {
+            e.strip()
+            for e in authorized_entities
+            if type(e) is str and e.isascii() and (not _has_stealth_obfuscation(e)) and e.strip()
+        }
     if src not in auth_set or dst not in auth_set:
         return None
-    return f"transfer:{src}->{dst}"
+    return json.dumps({"dst": dst, "op": raw_op, "src": src}, sort_keys=True, separators=(",", ":"), ensure_ascii=True)

@@ -147,28 +147,46 @@ class TestBreaker10WalRcuConcurrencyHardening(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="jubilee_b10_wal_conc_") as td:
             base = Path(td)
 
-            # Concurrent commit_image() across 2 threads -> zero OS/IO errors
+            # Concurrent commit_image() across 2 threads -> zero OS/IO errors AND nonzero verified progress (VF-0334)
             sc = AtomicWALStore(base / "conc")
             sc.commit_image(0, AtomicWALStore.encode_image(0, b"init"))
             unexpected = Counter()
+            accepted_epochs: list[int] = []
+            accepted_payloads: dict[int, bytes] = {}
+            rejected_epochs: list[int] = []
+            rec_lock = threading.Lock()
             barrier = threading.Barrier(2)
 
             def writer(tid: int) -> None:
                 barrier.wait()
                 for i in range(1, 61):
                     ep = i * 2 + tid
-                    img = AtomicWALStore.encode_image(ep, f"t{tid}_{i}".encode() * 32)
+                    body = f"t{tid}_{i}".encode() * 32
+                    img = AtomicWALStore.encode_image(ep, body)
                     try:
                         sc.commit_image(ep, img)
+                        with rec_lock:
+                            accepted_epochs.append(ep)
+                            accepted_payloads[ep] = body
                     except ValueError:
-                        pass  # Expected monotonic ordering rejection when peer advanced first
+                        with rec_lock:
+                            rejected_epochs.append(ep)
                     except Exception as exc:
-                        unexpected[type(exc).__name__] += 1
+                        with rec_lock:
+                            unexpected[type(exc).__name__] += 1
 
             t1, t2 = threading.Thread(target=writer, args=(0,)), threading.Thread(target=writer, args=(1,))
             t1.start(); t2.start(); t1.join(); t2.join()
             self.assertEqual(dict(unexpected), {})
-            self.assertIsNotNone(sc.recover())
+            self.assertGreater(len(accepted_epochs), 0, "Zero writer progress accepted in concurrent WAL test (VF-0334)")
+            self.assertEqual(len(accepted_epochs) + len(rejected_epochs), 120)
+            self.assertEqual(max(accepted_epochs), 121, "Maximum epoch 121 must be accepted")
+            rec_conc = sc.recover()
+            self.assertIsNotNone(rec_conc)
+            dec_conc = AtomicWALStore.decode_image(rec_conc)  # type: ignore[arg-type]
+            self.assertIsNotNone(dec_conc)
+            self.assertEqual(dec_conc[0], max(accepted_epochs))  # type: ignore[index]
+            self.assertEqual(dec_conc[1], accepted_payloads[max(accepted_epochs)])  # type: ignore[index]
 
             # Concurrent TOCTOU anti-rollback: large slow epoch 10 vs fast epoch 20 -> NEVER regresses to 10!
             img_low = AtomicWALStore.encode_image(10, b"A" * (4 * 1024 * 1024))
@@ -258,29 +276,37 @@ class TestBreaker10WalRcuConcurrencyHardening(unittest.TestCase):
         anomalies = Counter()
         lock = threading.Lock()
         committed_epochs: list[int] = []
+        reader_lifetimes = [0] * 8
 
-        def reader(_rid: int) -> None:
-            barrier.wait()
-            for i in range(600):
-                g = pool.acquire_reader()
-                slot = pool._slots[g.slot_id]
-                if g.payload is None or g.epoch < 0 or slot.epoch != g.epoch or slot.canary_poisoned:
-                    with lock:
-                        anomalies["READER_CORRUPT"] += 1
-                if i % 11 == 0:
-                    pool.reclaim_retired()
-                pool.release_reader(g)
+        def reader(rid: int) -> None:
+            try:
+                barrier.wait()
+                for i in range(600):
+                    g = pool.acquire_reader()
+                    try:
+                        slot = pool._slots[g.slot_id]
+                        if g.payload is None or g.epoch < 0 or slot.epoch != g.epoch or slot.canary_poisoned:
+                            with lock:
+                                anomalies["READER_CORRUPT"] += 1
+                        if i % 11 == 0:
+                            pool.reclaim_retired()
+                    finally:
+                        pool.release_reader(g)
+                    reader_lifetimes[rid] += 1
+            except Exception as exc:
+                with lock:
+                    anomalies[f"reader_{rid}_{type(exc).__name__}"] += 1
 
         def writer(wid: int) -> None:
-            barrier.wait()
-            for i in range(1, 601):
-                try:
+            try:
+                barrier.wait()
+                for i in range(1, 601):
                     ep = pool.stage_and_commit(_TaggedPayload(wid, i))
                     with lock:
                         committed_epochs.append(ep)
-                except Exception as exc:
-                    with lock:
-                        anomalies[f"commit_{type(exc).__name__}"] += 1
+            except Exception as exc:
+                with lock:
+                    anomalies[f"commit_{type(exc).__name__}"] += 1
 
         threads = [threading.Thread(target=reader, args=(r,)) for r in range(8)]
         threads += [threading.Thread(target=writer, args=(w,)) for w in range(2)]
@@ -290,6 +316,7 @@ class TestBreaker10WalRcuConcurrencyHardening(unittest.TestCase):
             t.join()
 
         self.assertEqual(dict(anomalies), {})
+        self.assertEqual(reader_lifetimes, [600] * 8, "Every reader must complete all 600 guard lifetimes (VF-0335)")
         self.assertEqual(len(committed_epochs), 1200)
         self.assertEqual(len(set(committed_epochs)), 1200)
         self.assertEqual(pool.total_commits, 1200)

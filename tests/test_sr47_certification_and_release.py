@@ -5,7 +5,7 @@
   - SR-47 Extended NEG_01..NEG_06 Fail-Closed Receipt Envelope Auditor (closes self-compare hole)
   - C.2 Unpinned BF16 Positive Control + Optional Torch/NumPy Kulisch Bit-Exact Parity
   - End-to-End `scripts/run_sr47_live_silicon.py --mode offline-dryrun` + `jubilee-ai audit`
-  - v1.0.0 Release Hygiene (Apache-2.0 LICENSE + NOTICE + CITATION.cff + Biblica exclusion, PEP 639 pyproject.toml, MIG guide, CI)
+  - v2.2.0 Release Hygiene (Apache-2.0 LICENSE + Biblica/Smeeple exclusions, PEP 639 pyproject.toml, lakefile.toml, MIG guide, CI)
 """
 
 from __future__ import annotations
@@ -284,27 +284,39 @@ class TestSR47CertificationAndRelease(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
-    def test_release_hygiene_apache2_license_pyproject_v1_mig_guide_and_ci(self) -> None:
-        self.assertEqual(jubilee_ai.__version__, "1.0.0")
+    def test_release_hygiene_apache2_license_pyproject_v21_mig_guide_and_ci(self) -> None:
+        self.assertEqual(jubilee_ai.__version__, "10.0.0")
 
         lic = (PKG_ROOT / "LICENSE").read_text(encoding="utf-8")
         self.assertIn("Apache License", lic)
         self.assertIn("Version 2.0, January 2004", lic)
+        self.assertIn("END OF TERMS AND CONDITIONS", lic)
+        # Pin canonical verbatim Apache-2.0 operative terms (Sections 1-9, W11-A76-R3-F01)
+        import hashlib as _hl, re as _re
+        _op_start = lic.index("Apache License")
+        _op_end = lic.index("END OF TERMS AND CONDITIONS") + len("END OF TERMS AND CONDITIONS")
+        _op_norm = _re.sub(r"\s+", " ", lic[_op_start:_op_end]).strip()
+        self.assertEqual(
+            _hl.sha256(_op_norm.encode("utf-8")).hexdigest(),
+            "59d8f0ba87ad9a2f1a431123c8d16646e5b89ba53653e818f16d136d77263c99",
+            "LICENSE operative Apache-2.0 text (Sections 1-9) diverged from canonical verbatim terms!",
+        )
         self.assertIn("Biblica, Inc.", lic)
         self.assertIn("EXCLUDED FROM APACHE-2.0 LICENSE", lic)
-
-        notice = (PKG_ROOT / "NOTICE").read_text(encoding="utf-8")
-        self.assertIn("Thaddeus Holston", notice)
-        self.assertIn("Jubilee", notice)
-
-        cff = (PKG_ROOT / "CITATION.cff").read_text(encoding="utf-8")
-        self.assertIn("cff-version: 1.2.0", cff)
-        self.assertIn("license: Apache-2.0", cff)
+        self.assertIn("Smeeple", lic)
+        notice_path = PKG_ROOT / "NOTICE"
+        self.assertTrue(notice_path.exists(), "Apache-2.0 NOTICE file missing")
+        notice_txt = notice_path.read_text(encoding="utf-8")
+        self.assertIn("Thaddeus Holston", notice_txt)
+        self.assertIn("Biblica, Inc.", notice_txt)
+        self.assertIn("Smeeple", notice_txt)
 
         cfg = tomllib.loads((PKG_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         proj = cfg["project"]
         self.assertEqual(proj["name"], "jubilee-ai")
-        self.assertIn(proj["version"], ("1.0.0", "1.0.0.post1"))
+        self.assertEqual(proj["version"], jubilee_ai.__version__)
+        lake_cfg = tomllib.loads((PKG_ROOT / "lakefile.toml").read_text(encoding="utf-8"))
+        self.assertEqual(lake_cfg["version"], jubilee_ai.__version__)
         self.assertEqual(proj["license"], "Apache-2.0")
         self.assertEqual(proj["license-files"], ["LICENSE", "NOTICE"])
         self.assertNotIn("cathedral-cl", proj["scripts"])
@@ -313,7 +325,7 @@ class TestSR47CertificationAndRelease(unittest.TestCase):
         for url_key in ("Homepage", "Repository", "Documentation", "Issues", "Security"):
             self.assertIn(url_key, proj["urls"])
         pkg_find = cfg["tool"]["setuptools"]["packages"]["find"]
-        self.assertIn("jubilee_ai*", pkg_find["include"])
+        self.assertEqual(pkg_find["include"], ["jubilee_ai", "jubilee_ai.*"])
         self.assertIn("cathedral_cl*", pkg_find["exclude"])
 
         sec = (PKG_ROOT / "DEPLOYMENT_SECURITY.md").read_text(encoding="utf-8")

@@ -325,9 +325,13 @@ class TestBreaker05HotEqColdHardening(unittest.TestCase):
         cs_b.enroll("shared", role_key="role_zeta")
         self.assertEqual(cs_a.join(cs_b).to_dict(), cs_b.join(cs_a).to_dict())
 
+        # F1.2: Excising a never-enrolled ghost tombstones the ghost skill ID itself,
+        # WITHOUT illegally tombstoning an unowned synthetic role `skill_role:ghost_id`!
         cs_ghost = CStarTwoPhaseSemilattice()
         cs_ghost.excise("ghost_id")
-        self.assertEqual(cs_ghost.enroll("decoy_g", role_key="skill_role:ghost_id"), (False, "REJECT_TOMBSTONED_ROLE"))
+        self.assertEqual(cs_ghost.enroll("ghost_id", role_key="r_any"), (False, "REJECT_TOMBSTONED_SKILL"))
+        self.assertEqual(cs_ghost.enroll("decoy_g", role_key="skill_role:ghost_id"), (True, "ADMITTED"))
+        self.assertTrue(cs_ghost.validate_invariants())
 
     def test_05_partial_exception_atomicity_zero_zombies(self) -> None:
         ds = _make_demo_datasets()
@@ -344,15 +348,19 @@ class TestBreaker05HotEqColdHardening(unittest.TestCase):
         self.assertEqual(len(m.ledger.events), 0)
         self.assertNotIn(88, m.basis_codecs)
 
-        # 5b. Failing evidence_eval_fn -> EvidenceGate meter rolled back cleanly!
+        # 5b. Pillar 6 Commit-Before-Reveal: failing evidence_eval_fn BURNS the alpha slot (killing
+        # FWER exception-rollback grinding!) while leaving router/heads/ledger completely unmutated!
         def _boom(_rng: np.random.Generator, _step: int) -> int:
             raise RuntimeError("boom_mid_eprocess")
 
         with self.assertRaises(RuntimeError):
             m.learn_skill("skill_A", trA, vaA, verbalizers=verbsA, evidence_eval_fn=_boom, proposer_id="p1")
-        self.assertEqual(m.evidence_gate.meter._branch_slots, {0: 0})
-        self.assertEqual(m.evidence_gate.meter.global_proposals, 0)
-        self.assertEqual(m.evidence_gate.meter.proposer_counts, {})
+        self.assertEqual(m.evidence_gate.meter._branch_slots, {0: 1})
+        self.assertEqual(m.evidence_gate.meter.global_proposals, 1)
+        self.assertEqual(m.evidence_gate.verdict_history[-1].stopped_reason, "REJECTED_ERROR")
+        self.assertEqual(list(m.heads.keys()), [])
+        self.assertEqual(list(m.router.active_slots.keys()), [])
+        self.assertEqual(len(m.ledger.events), 0)
 
         # 5c. Valid retry succeeds cleanly!
         rep = m.learn_skill("skill_A", trA, vaA, verbalizers=verbsA, use_lora=True)
@@ -389,8 +397,8 @@ class TestBreaker05HotEqColdHardening(unittest.TestCase):
         )
         m_tmp = ContinualLLM.create_offline_demo(seed=7, d_model=16, d_emb=16, vocab_size=32, num_layers=2)
         sl_tmp = fit_dual_view_skill_slot("s_bad", rng.normal(size=(8, 16)), rng.normal(size=(8, 16)), config=m_tmp.router_config)
-        m_tmp.learn_skill("s_ok", trA, vaA, verbalizers=verbsA)
-        art = compress_skill_artifact(sl_tmp, m_tmp.heads["s_ok"], sleep.epochs[0].basis_codec)
+        m_tmp.learn_skill("s_bad", trA, vaA, verbalizers=verbsA)
+        art = compress_skill_artifact(sl_tmp, m_tmp.heads["s_bad"], sleep.epochs[0].basis_codec)
         with self.assertRaises(ValueError):
             sleep.enroll_revocable_skill(art, np.zeros((0, 4)), np.zeros(0))
         self.assertEqual(list(sleep.active_artifacts.keys()), [])

@@ -12,13 +12,15 @@ IMPORTANT:
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
+import tarfile
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 ROOT = Path(__file__).resolve().parent
 PKG_ROOT = ROOT.parent
@@ -41,6 +43,39 @@ BOSS4_C7_RECEIPT_SUMMARY: Dict[str, Any] = {
 
 def _sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def build_track4_bundle_tar_gz() -> Tuple[bytes, str, List[str]]:
+    """Pack full recursive `src/jubilee_ai/**` (excluding `__pycache__`) + Track 4 harness (VF-0134)."""
+    src_pkg = PKG_ROOT / "src" / "jubilee_ai"
+    if not src_pkg.is_dir():
+        raise FileNotFoundError(f"Missing jubilee_ai package at {src_pkg}")
+    if not SCRIPT_PATH.is_file():
+        raise FileNotFoundError(f"Missing Track 4 script at {SCRIPT_PATH}")
+
+    entries: List[Tuple[Path, str]] = []
+    for p in sorted(src_pkg.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(src_pkg)
+        if "__pycache__" in rel.parts or p.suffix in (".pyc", ".pyo"):
+            continue
+        entries.append((p, f"src/jubilee_ai/{rel.as_posix()}"))
+    entries.append((SCRIPT_PATH, "benchmarks/experiment_track4_lifelong_gpu.py"))
+
+    buf = io.BytesIO()
+    packed: List[str] = []
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=6) as tf:
+        for local_p, arcname in entries:
+            raw = local_p.read_bytes()
+            ti = tarfile.TarInfo(name=arcname)
+            ti.size = len(raw)
+            ti.mtime = 0
+            ti.mode = 0o644
+            tf.addfile(ti, io.BytesIO(raw))
+            packed.append(arcname)
+    payload = buf.getvalue()
+    return payload, _sha256_bytes(payload), packed
 
 
 def build_modal_app() -> Any:
@@ -68,37 +103,41 @@ def build_modal_app() -> Any:
         retries=0,
         volumes={"/cache/hf": hf_cache_vol},
     )
-    def run_track4_a100(script_bytes: bytes, expected_sha256: str, cli_args: List[str]) -> Dict[str, Any]:
+    def run_track4_a100(bundle_bytes: bytes, expected_bundle_sha256: str, cli_args: List[str]) -> Dict[str, Any]:
         t0 = time.monotonic()
-        actual_sha = _sha256_bytes(script_bytes)
-        if actual_sha != expected_sha256:
-            raise RuntimeError(f"Script SHA-256 mismatch: {actual_sha} != {expected_sha256}")
+        actual_sha = _sha256_bytes(bundle_bytes)
+        if actual_sha != expected_bundle_sha256:
+            raise RuntimeError(f"Bundle SHA-256 mismatch: {actual_sha} != {expected_bundle_sha256}")
 
         py_exe = Path("/opt/track4-python").read_text(encoding="utf-8").strip()
         with tempfile.TemporaryDirectory(prefix="track4_live_") as tmp_str:
             work_dir = Path(tmp_str)
+            with tarfile.open(fileobj=io.BytesIO(bundle_bytes), mode="r:gz") as tf:
+                tf.extractall(path=work_dir)
             out_dir = work_dir / "outputs"
             out_dir.mkdir(parents=True, exist_ok=True)
-            target = work_dir / "experiment_track4_lifelong_gpu.py"
-            target.write_bytes(script_bytes)
+            target = work_dir / "benchmarks" / "experiment_track4_lifelong_gpu.py"
 
             env = dict(os.environ)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PYTHONUNBUFFERED"] = "1"
+            env["PYTHONPATH"] = f"{work_dir / 'src'}:{work_dir / 'benchmarks'}:{work_dir}"
             env["HF_HOME"] = "/cache/hf"
             env["TOKENIZERS_PARALLELISM"] = "false"
 
-            cmd = [py_exe, "-B", str(target), *cli_args, "--out-dir", str(out_dir)]
-            out = subprocess.check_output(cmd, cwd=str(work_dir), env=env, stderr=subprocess.STDOUT, text=True)
+            cmd = [py_exe, "-O", "-B", str(target), *cli_args, "--out-dir", str(out_dir)]
+            proc = subprocess.run(cmd, cwd=str(work_dir), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             hf_cache_vol.commit()
 
             artifacts = {p.name: p.read_text(encoding="utf-8") for p in sorted(out_dir.glob("*.json"))}
             return {
                 "job_id": "track4_lifelong_jubilee_v1",
-                "script_sha256": actual_sha,
+                "bundle_sha256": actual_sha,
+                "cli_args": list(cli_args),
+                "exit_code": int(proc.returncode),
                 "c7_hardware_note": BOSS4_C7_RECEIPT_SUMMARY,
                 "elapsed_sec": round(time.monotonic() - t0, 2),
-                "stdout": out,
+                "stdout": proc.stdout or "",
                 "artifacts": artifacts,
             }
 

@@ -1,12 +1,16 @@
 include LICENSE
+include NOTICE
 include README.md
 include ORIGINS_AND_ACKNOWLEDGEMENTS.md
 include ARCHITECTURE.md
 include DEPLOYMENT_SECURITY.md
 include WHITEPAPER.md
+include NOTEBOOKLM_TEXTBOOK.md
 include AGENCY_BRIEF.md
+include PROOFS_INDEX.md
 include AGENTS.md
 include CLAUDE.md
+recursive-include docs *.md
 include LemmaCPlusVerified.lean
 include lean-toolchain
 include lakefile.toml
@@ -18,5 +22,6 @@ recursive-include tests *.py
 recursive-include scripts *.py
 recursive-include examples *.py
 recursive-include lean *.lean
+recursive-include assets *.png
 prune src/cathedral_cl
 global-exclude __pycache__ *.py[cod] .DS_Store

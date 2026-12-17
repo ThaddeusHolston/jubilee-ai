@@ -44,7 +44,9 @@ def _run_atomic_ledger_writer(
 ) -> int:
     al = _load_production_audit_ledger()
     root = al.RootCredential.from_seed(root_seed.encode("utf-8"))
-    ledger = al.TwoWorldLedger.load(work_dir, root_credential=root)
+    # Use wal_checkpoint_interval=16 so max_txns=60 genuinely crosses multiple periodic
+    # events.wal -> state.bin compactions under real OS SIGKILL (VF-0047 / W01-A03-F07).
+    ledger = al.TwoWorldLedger.load(work_dir, root_credential=root, wal_checkpoint_interval=16)
 
     # Signal readiness strictly BEFORE starting the commit loop
     sys.stdout.write(f"READY {os.getpid()}\n")

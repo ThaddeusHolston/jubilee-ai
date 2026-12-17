@@ -1,0 +1,22 @@
+{
+  "alien_28layer_certificate": {
+    "alpha_trained": 0.753280035,
+    "frozen_base_accuracy": 0.5,
+    "layer0_neurogenesis_accuracy": 1.0,
+    "layer19_colliding_pairs_identical": true,
+    "layer19_upper_only_accuracy": 0.5,
+    "protected_all_28_layers_byte_identical": true,
+    "protected_max_logit_drift": 0.0,
+    "trainable_params": 1
+  },
+  "all_kill_bars_passed": true,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "live_qwen7b_layer0_hook": {
+    "active_layer0_max_logit_shift_nats": 0.328125,
+    "post_hook_base_bit_identical": true,
+    "protected_delegates_zero_drift": true,
+    "routing_view_byte_diffs": 0,
+    "trainable_parameters": 1
+  },
+  "wall_clock_sec": 1.09
+}

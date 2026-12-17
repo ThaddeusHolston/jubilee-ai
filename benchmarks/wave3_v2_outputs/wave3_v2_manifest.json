@@ -1,0 +1,43 @@
+{
+  "backbone_model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "benchmark": "Jubilee_AI_v2_0_Wave3_Live_Silicon_Gauntlet",
+  "c7_hardware_confidentiality_disclosure": "Software L2 scrubbing reduces residual timing leakage to 0.000351 bits on NVIDIA L4; 0-bit multi-tenant hardware isolation strictly requires NVIDIA MIG or dedicated GPUs.",
+  "encoder_model_id": "BAAI/bge-m3",
+  "stage1_continual_ttt_kill_bars": {
+    "K_T1_hot_eq_cold_ctt1_mismatches_max": 0,
+    "K_T2_veto_deny_enforced": true,
+    "K_T3_tombstone_reingest_admitted_max": 0
+  },
+  "stage2_neurogenesis_kill_bars": {
+    "K_N1_alien_layer0_accuracy_min": 1.0,
+    "K_N2_protected_max_logit_drift": 0.0,
+    "K_N3_routing_view_byte_diffs_max": 0
+  },
+  "stage3_exact_bnb_v4_kill_bars": {
+    "K_R1_10k_brute_force_disagreements_max": 0,
+    "K_R2_max_slot_bytes": 512,
+    "K_R3_500del_sha_mismatches_max": 0,
+    "K_R4_cstar_decoy_admissions_max": 0
+  },
+  "stage4_lemma_cpp_32kib_kill_bars": {
+    "K_P1_max_outside_ce_drift_nats": 1e-09,
+    "K_P2_lemma_cpp_acc_delta_pp_min": 0.0,
+    "K_P3_max_packet_bytes": 32768,
+    "K_P4_max_32kib_acc_drop_pp": 0.25,
+    "K_P5_del_sha_mismatches_max": 0
+  },
+  "stage5_mw_e5_cuda_kill_bars": {
+    "K_M1_kulisch_mismatches_max": 0,
+    "K_M2_perm16_mismatches_max": 0,
+    "K_M3_k65536_mismatches_max": 0,
+    "K_M4_clean_bytes_per_elem_max": 8.5
+  },
+  "stages": [
+    "continual_ttt",
+    "neurogenesis",
+    "exact_bnb_v4",
+    "lemma_cpp_32kib",
+    "mw_e5_cuda"
+  ],
+  "version": "2.0.0"
+}

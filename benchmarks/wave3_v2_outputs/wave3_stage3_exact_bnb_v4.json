@@ -1,0 +1,15 @@
+{
+  "all_kill_bars_passed": true,
+  "brute_force_disagreements": 0,
+  "cstar_decoy_admissions": 0,
+  "del_500_sha_mismatches": 0,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "exact_brute_force_agreement_pct": 100.0,
+  "max_persistent_bytes_per_slot": 447,
+  "mean_candidates_visited": 1863.8,
+  "median_lookup_ms": 0.5407,
+  "n_queries": 200,
+  "n_skills": 10000,
+  "true_recall_at_1_pct": 100.0,
+  "wall_clock_sec": 2.76
+}

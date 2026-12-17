@@ -164,8 +164,8 @@
 
    9. Accepting Warranty or Additional Liability. While redistributing
       the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, or indemnity
-      obligations and/or other liability rights consistent with this
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
       License. However, in accepting such obligations, You may act only
       on Your own behalf and on Your sole responsibility, not on behalf
       of any other Contributor, and only if You agree to indemnify,
@@ -193,11 +193,21 @@
 
 THIRD-PARTY SCRIPTURE COPYRIGHT NOTICE (EXCLUDED FROM APACHE-2.0 LICENSE):
 
-The Apache License, Version 2.0 above applies exclusively to the original
-software, proofs, and documentation authored for this repository. All Scripture
-quotations marked "(NIV)" are excluded from the Apache-2.0 License and remain
-the copyrighted property of Biblica, Inc.:
+The Apache License 2.0 above applies exclusively to the original software,
+proofs, and documentation authored for this repository. All Scripture
+quotations marked "(NIV)" are excluded from the Apache License 2.0 and
+remain the copyrighted property of Biblica, Inc.:
 
 Scripture quotations taken from The Holy Bible, New International Version(R)
 NIV(R) Copyright (c) 1973, 1978, 1984, 2011 by Biblica, Inc. Used with
 permission. All rights reserved worldwide.
+
+---
+
+THIRD-PARTY TRADEMARK & BRAND ARTWORK NOTICE (EXCLUDED FROM APACHE-2.0 LICENSE):
+
+The Smeeple brand logo image files (`assets/smeeple-logo-dark.png` and
+`assets/smeeple-logo-light.png`) included in repository acknowledgments are
+excluded from the Apache License 2.0 and remain the copyrighted artwork and
+trademark property of Smeeple (www.smeeple.com). Included solely for
+acknowledgment display with permission. All rights reserved.

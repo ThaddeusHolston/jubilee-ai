@@ -596,6 +596,282 @@ theorem jubilee_v1_0_master_capstone
     ⟨hp7.1, hp7.2⟩
   ⟩
 
+/-! ## 9B. Jubilee v2.1 Constructive Linked-State Repairs (`VF-0144`, `VF-0145`, `VF-0146`) -/
+
+/-- Derive live serving records strictly by projecting candidate keys through `tab`. -/
+def liveRecords (tab : ServingTable) (keys : List SkillId) : List SkillRecord :=
+  keys.filterMap tab
+
+/-- V2.1-P1 (`VF-0146` / `W11-A75-F01`): Routing by ID over the projected survivor table
+    guarantees an excised victim can never contribute to dispatch, even if explicitly queried. -/
+theorem p1_survivor_dispatch_linked (entries : List (SkillId × SkillRecord)) (victim : SkillId)
+    (choose : ServingTable → List SkillId) :
+    let hot := project (coldLog entries ++ [AuditOp.excise victim])
+    let cold := project (coldLog (entries.filter fun kv => kv.1 != victim))
+    dispatch6Lane (liveRecords hot (victim :: choose hot)) =
+      dispatch6Lane (liveRecords cold (choose cold)) := by
+  dsimp only
+  have hgone := p1_cstar_sticky_no_readmission (coldLog entries) [] victim
+  simp only [List.append_nil] at hgone
+  have heq : project (coldLog entries ++ [AuditOp.excise victim]) =
+      project (coldLog (entries.filter fun kv => kv.1 != victim)) :=
+    funext (p1_hot_eq_cold entries victim)
+  unfold liveRecords
+  rw [List.filterMap_cons, hgone]
+  simp [heq]
+
+/-- V2.1-P3 (`VF-0144`): Unified `firstPlastic = lStar + 1` trunk boundary protects every
+    trunk layer `l ≤ lStar` (mapping runtime `l_star` cleanly to `firstPlastic := l_star + 1`). -/
+theorem p3_trunk_freeze_shared_first_plastic (lStar l : Nat) (active : List SkillRecord)
+    (hl : l ≤ lStar) (hguard : ∀ r ∈ active, lStar + 1 ≤ r.layerStart) :
+    gesbComposeAtLayer l active = 0 :=
+  p3_trunk_freeze_zero_drift (lStar + 1) l active (Nat.lt_succ_of_le hl) hguard
+
+/-- V2.1-P6a (`VF-0145` / `W11-A75-F02`): Projection homomorphism theorem — bounds any
+    additive coordinate of the ACTUAL summed `limbsSum shards` directly from `shards`. -/
+theorem p6_mw_e4_linked_coord_bound (shards : List Limbs5) (coord : Limbs5 → Int)
+    (hzero : coord ⟨0, 0, 0, 0, 0⟩ = 0)
+    (hadd : ∀ a b, coord (limbsAdd a b) = coord a + coord b)
+    (hlen : shards.length ≤ MAX_SAFE_LEAVES)
+    (hdigits : ∀ s ∈ shards, -RADIX56 < coord s ∧ coord s < RADIX56) :
+    -INT64_LIMIT < coord (limbsSum shards) ∧ coord (limbsSum shards) < INT64_LIMIT := by
+  have hproj : ∀ xs : List Limbs5, coord (limbsSum xs) = intSum (xs.map coord) := by
+    intro xs
+    induction xs with
+    | nil => exact hzero
+    | cons x rest ih => rw [limbsSum, hadd, ih, List.map_cons, intSum_cons]
+  rw [hproj]
+  have hlenM : (shards.map coord).length ≤ MAX_SAFE_LEAVES := by
+    simpa [List.length_map] using hlen
+  have hdigM : ∀ x ∈ shards.map coord, -RADIX56 < x ∧ x < RADIX56 := by
+    intro x hx
+    obtain ⟨s, hs, rfl⟩ := List.mem_map.mp hx
+    exact hdigits s hs
+  exact (p6_mw_e4_silicon_exactness (List.Perm.refl shards) (shards.map coord) hlenM hdigM).2.2
+
+/-- V2.1-P6b (`VF-0145`): All FIVE limbs `(l0, l1, l2, l3, l4)` of `limbsSum shards` are
+    simultaneously strictly wrap-free inside signed `int64` whenever `shards.length ≤ 127`
+    and every shard coordinate lies strictly in `(-2^56, 2^56)`. -/
+theorem p6_mw_e4_all_five_limbs_wrap_free (shards : List Limbs5)
+    (hlen : shards.length ≤ MAX_SAFE_LEAVES)
+    (h0 : ∀ s ∈ shards, -RADIX56 < s.l0 ∧ s.l0 < RADIX56)
+    (h1 : ∀ s ∈ shards, -RADIX56 < s.l1 ∧ s.l1 < RADIX56)
+    (h2 : ∀ s ∈ shards, -RADIX56 < s.l2 ∧ s.l2 < RADIX56)
+    (h3 : ∀ s ∈ shards, -RADIX56 < s.l3 ∧ s.l3 < RADIX56)
+    (h4 : ∀ s ∈ shards, -RADIX56 < s.l4 ∧ s.l4 < RADIX56) :
+    (-INT64_LIMIT < (limbsSum shards).l0 ∧ (limbsSum shards).l0 < INT64_LIMIT) ∧
+    (-INT64_LIMIT < (limbsSum shards).l1 ∧ (limbsSum shards).l1 < INT64_LIMIT) ∧
+    (-INT64_LIMIT < (limbsSum shards).l2 ∧ (limbsSum shards).l2 < INT64_LIMIT) ∧
+    (-INT64_LIMIT < (limbsSum shards).l3 ∧ (limbsSum shards).l3 < INT64_LIMIT) ∧
+    (-INT64_LIMIT < (limbsSum shards).l4 ∧ (limbsSum shards).l4 < INT64_LIMIT) :=
+  ⟨p6_mw_e4_linked_coord_bound shards Limbs5.l0 rfl (fun _ _ => rfl) hlen h0,
+   p6_mw_e4_linked_coord_bound shards Limbs5.l1 rfl (fun _ _ => rfl) hlen h1,
+   p6_mw_e4_linked_coord_bound shards Limbs5.l2 rfl (fun _ _ => rfl) hlen h2,
+   p6_mw_e4_linked_coord_bound shards Limbs5.l3 rfl (fun _ _ => rfl) hlen h3,
+   p6_mw_e4_linked_coord_bound shards Limbs5.l4 rfl (fun _ _ => rfl) hlen h4⟩
+
+/-- V2.1 Linked-State Master Theorem (`VF-0144`, `VF-0145`, `VF-0146`):
+    Derives survivor dispatch, trunk protection (`l ≤ lStar`), linear `≤ 64 KiB` memory cap,
+    and all-5-limb `MW-E4` wrap-freedom from ONE linked projected state and ONE shard list. -/
+theorem jubilee_v1_1_linked_state_capstone
+    (entries : List (SkillId × SkillRecord)) (victim : SkillId)
+    (choose : ServingTable → List SkillId)
+    (lStar l : Nat) (hl : l ≤ lStar)
+    (hguard : ∀ kv ∈ entries, lStar + 1 ≤ kv.2.layerStart)
+    (hcap : ∀ kv ∈ entries, kv.2.byteFootprint ≤ MAX_SLOT_BYTES)
+    (shards₁ shards₂ : List Limbs5) (hpermS : shards₁.Perm shards₂)
+    (hlenS : shards₁.length ≤ MAX_SAFE_LEAVES)
+    (h0 : ∀ s ∈ shards₁, -RADIX56 < s.l0 ∧ s.l0 < RADIX56)
+    (h1 : ∀ s ∈ shards₁, -RADIX56 < s.l1 ∧ s.l1 < RADIX56)
+    (h2 : ∀ s ∈ shards₁, -RADIX56 < s.l2 ∧ s.l2 < RADIX56)
+    (h3 : ∀ s ∈ shards₁, -RADIX56 < s.l3 ∧ s.l3 < RADIX56)
+    (h4 : ∀ s ∈ shards₁, -RADIX56 < s.l4 ∧ s.l4 < RADIX56) :
+    let hot := project (coldLog entries ++ [AuditOp.excise victim])
+    let cold := project (coldLog (entries.filter fun kv => kv.1 != victim))
+    let active := liveRecords hot (victim :: choose hot)
+    dispatch6Lane active = dispatch6Lane (liveRecords cold (choose cold)) ∧
+    gesbComposeAtLayer l active = 0 ∧
+    (active.map SkillRecord.byteFootprint).sum ≤ active.length * MAX_SLOT_BYTES ∧
+    limbsSum shards₁ = limbsSum shards₂ ∧
+    (-INT64_LIMIT < (limbsSum shards₁).l0 ∧ (limbsSum shards₁).l0 < INT64_LIMIT) ∧
+    (-INT64_LIMIT < (limbsSum shards₁).l4 ∧ (limbsSum shards₁).l4 < INT64_LIMIT) := by
+  have hmem_entries : ∀ r ∈ liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+      (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))),
+      ∃ sid, (sid, r) ∈ entries := by
+    intro r hr
+    unfold liveRecords at hr
+    obtain ⟨k, _, hproj⟩ := List.mem_filterMap.mp hr
+    rw [p1_hot_eq_cold] at hproj
+    rw [project, isTombstoned_coldLog] at hproj
+    simp only [Bool.false_eq_true, ↓reduceIte, firstRecord_coldLog_eq_lookup] at hproj
+    have hmemF : (k, r) ∈ entries.filter (fun kv => kv.1 != victim) := by
+      have : ∀ (xs : List (SkillId × SkillRecord)), xs.lookup k = some r → (k, r) ∈ xs := by
+        intro xs
+        induction xs with
+        | nil => intro h; cases h
+        | cons kv rest ih =>
+            rcases kv with ⟨s, rec⟩
+            intro h
+            simp only [List.lookup] at h
+            cases hbeq : (k == s)
+            · simp only [hbeq] at h
+              exact List.mem_cons_of_mem _ (ih h)
+            · simp only [hbeq, Option.some.injEq] at h
+              have hks : k = s := eq_of_beq hbeq
+              subst hks; subst h
+              exact List.mem_cons_self ..
+      exact this _ hproj
+    exact ⟨k, (List.mem_filter.mp hmemF).1⟩
+  have hguard_active : ∀ r ∈ liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+      (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))),
+      lStar + 1 ≤ r.layerStart := by
+    intro r hr
+    obtain ⟨sid, hmem⟩ := hmem_entries r hr
+    exact hguard (sid, r) hmem
+  have hcap_active : ∀ r ∈ liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+      (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))),
+      r.byteFootprint ≤ MAX_SLOT_BYTES := by
+    intro r hr
+    obtain ⟨sid, hmem⟩ := hmem_entries r hr
+    exact hcap (sid, r) hmem
+  have h5 := p6_mw_e4_all_five_limbs_wrap_free shards₁ hlenS h0 h1 h2 h3 h4
+  have hperm_eq := (p6_mw_e4_silicon_exactness hpermS [] (by decide) (by simp)).2.1
+  exact ⟨
+    p1_survivor_dispatch_linked entries victim choose,
+    p3_trunk_freeze_shared_first_plastic lStar l _ hl hguard_active,
+    p4_lifelong_linear_memory_bound _ hcap_active,
+    hperm_eq,
+    h5.1,
+    h5.2.2.2.2
+  ⟩
+
+/-- V2.2 Safety-Veto-Gated Composition Evaluator linking `dispatch6Lane` -> `gesbComposeAtLayer` (`W07-A49-R2-F04`). -/
+def evalV1LayerDelta (l : Nat) (active : List SkillRecord) : Int :=
+  match dispatch6Lane active with
+  | .safetyVeto => 0
+  | _           => gesbComposeAtLayer l active
+
+/-- Derive an `MW-E4` shard list directly from live skill `coreDelta` values (`W07-A49-R2-F04`). -/
+def activeDeltasToShards (l : Nat) (active : List SkillRecord) : List Limbs5 :=
+  active.map (fun r =>
+    let d := if l < r.layerStart then 0 else r.coreDelta
+    ⟨d, 0, 0, 0, 0⟩)
+
+/-- V2.2 Complete Linked-State Master Capstone (`W07-A49-R2-F04`, `W11-A75-R2-F03`):
+    Derives survivor dispatch, safety-veto dominance on composed layer deltas, trunk freeze (`l ≤ lStar`),
+    linear `≤ 64 KiB` memory cap, GDPR non-consolidation, AND all FIVE limbs (`l0..l4`) wrap-free
+    on shards directly derived from the active projected state! -/
+theorem jubilee_v1_2_linked_all_pillars_capstone
+    (entries : List (SkillId × SkillRecord)) (victim gdprSid : SkillId)
+    (choose : ServingTable → List SkillId)
+    (lStar l lPlastic : Nat) (hl : l ≤ lStar)
+    (hguard : ∀ kv ∈ entries, lStar + 1 ≤ kv.2.layerStart)
+    (hcap : ∀ kv ∈ entries, kv.2.byteFootprint ≤ MAX_SLOT_BYTES)
+    (hdelta : ∀ kv ∈ entries, -RADIX56 < kv.2.coreDelta ∧ kv.2.coreDelta < RADIX56)
+    (hCount : (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))).length ≤ MAX_SAFE_LEAVES) :
+    let hot := project (coldLog entries ++ [AuditOp.excise victim])
+    let cold := project (coldLog (entries.filter fun kv => kv.1 != victim))
+    let active := liveRecords hot (victim :: choose hot)
+    let shards := activeDeltasToShards lPlastic active
+    dispatch6Lane active = dispatch6Lane (liveRecords cold (choose cold)) ∧
+    (dispatch6Lane active = .safetyVeto → evalV1LayerDelta lPlastic active = 0) ∧
+    evalV1LayerDelta l active = 0 ∧
+    (active.map SkillRecord.byteFootprint).sum ≤ active.length * MAX_SLOT_BYTES ∧
+    (∀ r, project (coldLog entries) gdprSid = some r → r.gdprEligible = false →
+      sleepConsolidationEligible (coldLog entries) gdprSid = false) ∧
+    ((-INT64_LIMIT < (limbsSum shards).l0 ∧ (limbsSum shards).l0 < INT64_LIMIT) ∧
+     (-INT64_LIMIT < (limbsSum shards).l1 ∧ (limbsSum shards).l1 < INT64_LIMIT) ∧
+     (-INT64_LIMIT < (limbsSum shards).l2 ∧ (limbsSum shards).l2 < INT64_LIMIT) ∧
+     (-INT64_LIMIT < (limbsSum shards).l3 ∧ (limbsSum shards).l3 < INT64_LIMIT) ∧
+     (-INT64_LIMIT < (limbsSum shards).l4 ∧ (limbsSum shards).l4 < INT64_LIMIT)) := by
+  have hmem_entries : ∀ r ∈ liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+      (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))),
+      ∃ sid, (sid, r) ∈ entries := by
+    intro r hr
+    unfold liveRecords at hr
+    obtain ⟨k, _, hproj⟩ := List.mem_filterMap.mp hr
+    rw [p1_hot_eq_cold] at hproj
+    rw [project, isTombstoned_coldLog] at hproj
+    simp only [Bool.false_eq_true, ↓reduceIte, firstRecord_coldLog_eq_lookup] at hproj
+    have hmemF : (k, r) ∈ entries.filter (fun kv => kv.1 != victim) := by
+      have : ∀ (xs : List (SkillId × SkillRecord)), xs.lookup k = some r → (k, r) ∈ xs := by
+        intro xs
+        induction xs with
+        | nil => intro h; cases h
+        | cons kv rest ih =>
+            rcases kv with ⟨s, rec⟩
+            intro h
+            simp only [List.lookup] at h
+            cases hbeq : (k == s)
+            · simp only [hbeq] at h
+              exact List.mem_cons_of_mem _ (ih h)
+            · simp only [hbeq, Option.some.injEq] at h
+              have hks : k = s := eq_of_beq hbeq
+              subst hks; subst h
+              exact List.mem_cons_self ..
+      exact this _ hproj
+    exact ⟨k, (List.mem_filter.mp hmemF).1⟩
+  have hguard_active : ∀ r ∈ liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+      (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))),
+      lStar + 1 ≤ r.layerStart := by
+    intro r hr
+    obtain ⟨sid, hmem⟩ := hmem_entries r hr
+    exact hguard (sid, r) hmem
+  have hcap_active : ∀ r ∈ liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+      (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))),
+      r.byteFootprint ≤ MAX_SLOT_BYTES := by
+    intro r hr
+    obtain ⟨sid, hmem⟩ := hmem_entries r hr
+    exact hcap (sid, r) hmem
+  have hlen_shards :
+      (activeDeltasToShards lPlastic (liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+        (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim]))))).length ≤ MAX_SAFE_LEAVES := by
+    unfold activeDeltasToShards liveRecords
+    rw [List.length_map]
+    exact Nat.le_trans (List.length_filterMap_le _ _) hCount
+  have h0_bound :
+      ∀ s ∈ activeDeltasToShards lPlastic (liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+        (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim])))),
+        -RADIX56 < s.l0 ∧ s.l0 < RADIX56 := by
+    intro s hs
+    unfold activeDeltasToShards at hs
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hs
+    obtain ⟨sid, hmem⟩ := hmem_entries r hr
+    dsimp only
+    split
+    · exact ⟨by decide, by decide⟩
+    · exact hdelta (sid, r) hmem
+  have hzero_bound :
+      ∀ s ∈ activeDeltasToShards lPlastic (liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+        (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim])))),
+        (-RADIX56 < s.l1 ∧ s.l1 < RADIX56) ∧ (-RADIX56 < s.l2 ∧ s.l2 < RADIX56) ∧
+        (-RADIX56 < s.l3 ∧ s.l3 < RADIX56) ∧ (-RADIX56 < s.l4 ∧ s.l4 < RADIX56) := by
+    intro s hs
+    unfold activeDeltasToShards at hs
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hs
+    dsimp only
+    exact ⟨⟨by decide, by decide⟩, ⟨by decide, by decide⟩, ⟨by decide, by decide⟩, ⟨by decide, by decide⟩⟩
+  have h5 := p6_mw_e4_all_five_limbs_wrap_free
+    (activeDeltasToShards lPlastic (liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+      (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim])))))
+    hlen_shards h0_bound
+    (fun s hs => (hzero_bound s hs).1)
+    (fun s hs => (hzero_bound s hs).2.1)
+    (fun s hs => (hzero_bound s hs).2.2.1)
+    (fun s hs => (hzero_bound s hs).2.2.2)
+  refine ⟨p1_survivor_dispatch_linked entries victim choose, ?_, ?_, p4_lifelong_linear_memory_bound _ hcap_active, (p4_gdpr_and_excised_never_consolidated (coldLog entries) gdprSid).2, h5⟩
+  · intro hv
+    unfold evalV1LayerDelta
+    rw [hv]
+  · unfold evalV1LayerDelta
+    cases dispatch6Lane (liveRecords (project (coldLog entries ++ [AuditOp.excise victim]))
+        (victim :: choose (project (coldLog entries ++ [AuditOp.excise victim])))) with
+    | safetyVeto => rfl
+    | failClosedBase => exact p3_trunk_freeze_shared_first_plastic lStar l _ hl hguard_active
+    | composeActive _ => exact p3_trunk_freeze_shared_first_plastic lStar l _ hl hguard_active
+
+#print axioms jubilee_v1_2_linked_all_pillars_capstone
+
 /-! ## 10. Strict Axiom Audit (`#print axioms`) -/
 
 #print axioms p1_cstar_sticky_no_readmission

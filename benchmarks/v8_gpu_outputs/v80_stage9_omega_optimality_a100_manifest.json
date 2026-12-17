@@ -1,0 +1,16 @@
+{
+  "schema": "jubilee_v80_stage9_manifest_v1",
+  "version": "8.0.0",
+  "engine_source_tree_sha256": "6f628dd745885360184f5a6c1e8c39f749b0c54f3302dcc6ad13f6fc380d64d6",
+  "models": {
+    "primary_7b": "Qwen/Qwen2.5-7B-Instruct",
+    "secondary_05b": "Qwen/Qwen2.5-0.5B"
+  },
+  "stage_keys": [
+    "stage9a_weyl_lowdin_ring_undo",
+    "stage9b_chernoff_constant1_routing",
+    "stage9c_fano_dp_and_wire_secrecy",
+    "stage9d_renewal_cusum_and_opt200",
+    "stage9e_viability_razor_and_pareto"
+  ]
+}

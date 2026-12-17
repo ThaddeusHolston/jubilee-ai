@@ -1,0 +1,58 @@
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+
+Loading weights:   0%|          | 0/339 [00:00<?, ?it/s]
+Loading weights:   6%|▌         | 20/339 [00:00<00:01, 160.70it/s]
+Loading weights:  20%|██        | 69/339 [00:00<00:00, 316.67it/s]
+Loading weights:  30%|███       | 102/339 [00:00<00:01, 218.25it/s]
+Loading weights:  37%|███▋      | 127/339 [00:00<00:01, 211.03it/s]
+Loading weights:  44%|████▍     | 150/339 [00:00<00:00, 192.12it/s]
+Loading weights:  54%|█████▎    | 182/339 [00:00<00:00, 220.29it/s]
+Loading weights:  61%|██████    | 206/339 [00:00<00:00, 224.65it/s]
+Loading weights:  68%|██████▊   | 230/339 [00:01<00:00, 216.93it/s]
+Loading weights:  75%|███████▍  | 253/339 [00:01<00:00, 201.09it/s]
+Loading weights:  81%|████████  | 274/339 [00:01<00:00, 184.07it/s]
+Loading weights:  86%|████████▋ | 293/339 [00:01<00:00, 181.05it/s]
+Loading weights:  92%|█████████▏| 312/339 [00:01<00:00, 171.57it/s]
+Loading weights: 100%|██████████| 339/339 [00:01<00:00, 213.83it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+Loading weights:   0%|          | 0/391 [00:00<?, ?it/s]
+Loading weights:   1%|▏         | 5/391 [00:00<00:59,  6.53it/s]
+Loading weights:  94%|█████████▍| 369/391 [00:00<00:00, 574.59it/s]
+Loading weights: 100%|██████████| 391/391 [00:00<00:00, 445.38it/s]
+/tmp/jubilee_wave4_5z557llz/src/jubilee_ai/data_plane.py:6677: UserWarning: The given NumPy array is not writable, and PyTorch does not support non-writable tensors. This means writing to this tensor will result in undefined behavior. You may want to copy the array to protect its data or make it writable before converting it to a tensor. This type of warning will be suppressed for the rest of this program. (Triggered internally at /__w/pytorch/pytorch/torch/csrc/utils/tensor_numpy.cpp:213.)
+  "block_ids_t": torch.as_tensor(fr.block_ids, dtype=torch.int64, device=device),
+
+Loading weights:   0%|          | 0/291 [00:00<?, ?it/s]
+Loading weights:   7%|▋         | 21/291 [00:00<00:01, 187.71it/s]
+Loading weights:  14%|█▎        | 40/291 [00:00<00:01, 141.81it/s]
+Loading weights:  19%|█▉        | 55/291 [00:00<00:01, 118.77it/s]
+Loading weights:  23%|██▎       | 68/291 [00:00<00:01, 114.98it/s]
+Loading weights:  29%|██▊       | 83/291 [00:00<00:01, 122.88it/s]
+Loading weights:  33%|███▎      | 96/291 [00:00<00:01, 120.72it/s]
+Loading weights:  38%|███▊      | 110/291 [00:00<00:01, 111.72it/s]
+Loading weights:  44%|████▎     | 127/291 [00:01<00:01, 119.84it/s]
+Loading weights:  50%|█████     | 146/291 [00:01<00:01, 134.97it/s]
+Loading weights:  56%|█████▌    | 163/291 [00:01<00:01, 121.42it/s]
+Loading weights:  60%|██████    | 176/291 [00:01<00:00, 116.00it/s]
+Loading weights:  67%|██████▋   | 194/291 [00:01<00:00, 128.32it/s]
+Loading weights:  72%|███████▏  | 210/291 [00:01<00:00, 113.52it/s]
+Loading weights:  76%|███████▋  | 222/291 [00:01<00:00, 96.95it/s] 
+Loading weights:  82%|████████▏ | 240/291 [00:02<00:00, 102.61it/s]
+Loading weights:  88%|████████▊ | 255/291 [00:02<00:00, 110.97it/s]
+Loading weights: 100%|██████████| 291/291 [00:02<00:00, 131.13it/s]
+
+Loading weights:   0%|          | 0/391 [00:00<?, ?it/s]
+Loading weights:  66%|██████▌   | 257/391 [00:00<00:00, 2538.03it/s]
+Loading weights: 100%|██████████| 391/391 [00:00<00:00, 2607.92it/s]
+[transformers] Ignoring clean_up_tokenization_spaces=True for BPE tokenizer TokenizersBackend. The clean_up_tokenization post-processing step is designed for WordPiece tokenizers and is destructive for BPE (it strips spaces before punctuation). Set clean_up_tokenization_spaces=False to suppress this warning, or set clean_up_tokenization_spaces_for_bpe_even_though_it_will_corrupt_output=True to force cleanup anyway.
+{
+  "NEG_06_verified_offline_without_secret": true,
+  "audit_signed_receipt_envelope": "ACCEPT",
+  "audit_silicon_receipt": "ACCEPT",
+  "canonical_payload_sha256": "5773312db82d898120322aa31d74d91bbb533132b05eabce91558b890b376e48",
+  "ed25519_public_key_hex": "0fa7c895559e59384757ec236ac7231ede189ae2e1a7571b4eb3cbd5716e7ae1",
+  "mode": "gpu",
+  "signature_scheme": "ed25519",
+  "strict_scientific_audit": "ACCEPT"
+}

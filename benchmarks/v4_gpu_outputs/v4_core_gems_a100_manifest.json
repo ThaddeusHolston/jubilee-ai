@@ -1,0 +1,20 @@
+{
+  "engine_source_tree_sha256": "f3b28c815558a2ee72a49ad9fcdd44812a4dd61a728a23394ae3a4a2e3bdf0e4",
+  "mode": "gpu",
+  "model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "schema": "jubilee_v4_core_gems_manifest_v1",
+  "seeds": [
+    42,
+    101,
+    2026,
+    7777,
+    31415
+  ],
+  "stages": [
+    "stage1_orthogonal_robe",
+    "stage2_shear_line_and_ctc",
+    "stage3_eth_causal_diamond_crmts",
+    "stage4_active_sensing_and_silicon_gates"
+  ],
+  "version": "4.0.0"
+}

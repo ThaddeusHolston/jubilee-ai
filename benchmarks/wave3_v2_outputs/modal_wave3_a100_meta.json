@@ -1,0 +1,41 @@
+{
+  "bundle_sha256": "356c2254e252b38885a368efb98131a8544278ff578b90f4ade9813107d158bf",
+  "cli_args": [
+    "--stages",
+    "continual_ttt,neurogenesis,exact_bnb_v4,lemma_cpp_32kib,mw_e5_cuda",
+    "--seed",
+    "42"
+  ],
+  "elapsed_sec": 150.93,
+  "exit_code": 0,
+  "hw_info": {
+    "cuda": "13.0",
+    "gpu_count": 1,
+    "gpus": [
+      {
+        "cc": [
+          8,
+          0
+        ],
+        "idx": 0,
+        "name": "NVIDIA A100-SXM4-40GB",
+        "vram_gb": 42.43
+      }
+    ],
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.0",
+    "triton": "3.8.0"
+  },
+  "log_path": "benchmarks/wave3_v2_outputs/modal_wave3_a100_run.log",
+  "saved_artifacts": [
+    "benchmarks/wave3_v2_outputs/wave3_stage1_continual_ttt.json",
+    "benchmarks/wave3_v2_outputs/wave3_stage2_neurogenesis.json",
+    "benchmarks/wave3_v2_outputs/wave3_stage3_exact_bnb_v4.json",
+    "benchmarks/wave3_v2_outputs/wave3_stage4_lemma_cpp_32kib.json",
+    "benchmarks/wave3_v2_outputs/wave3_stage5_mw_e5_cuda.json",
+    "benchmarks/wave3_v2_outputs/wave3_v2_manifest.json",
+    "benchmarks/wave3_v2_outputs/wave3_v2_receipt.json"
+  ],
+  "timed_out": false,
+  "utc_finished": "2026-12-12T22:35:37.782989+00:00"
+}

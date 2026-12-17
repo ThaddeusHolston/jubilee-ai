@@ -1,12 +1,12 @@
 {
-  "all_kill_bars_passed": true,
+  "all_kill_bars_passed": false,
   "epistemic_tag": "EMPIRICAL_ON_SILICON",
   "frozen_base_avg_pct": 0.0,
   "jubilee_ours_g_v1": {
     "bwt_pp": 0.0,
-    "final_avg_acc_pct": 20.0,
-    "final_routing_acc_pct": 30.0,
-    "gain_over_base_pp": 20.0,
+    "final_avg_acc_pct": 25.0,
+    "final_routing_acc_pct": 40.0,
+    "gain_over_base_pp": 25.0,
     "hot_eq_cold_sha_mismatches_of_15_plus_kv": 0,
     "live_fork_kv_hot_eq_cold_exact": true,
     "live_fork_kv_reconcile_stats": {
@@ -15,11 +15,13 @@
       "sessions_untouched": 1,
       "suffix_tokens_recomputed": 0
     },
-    "margin_over_seqlora_pp": 20.0,
+    "margin_over_seqlora_control_pp": 25.0,
+    "margin_over_seqlora_pp": 5.0,
+    "margin_over_seqlora_tuned_pp": 5.0,
     "max_p4_spectral_norm": 0.45,
-    "mean_immediate_acc_pct": 20.0,
-    "mean_raw_kib_per_skill": 480.56,
-    "mean_zlib_kib_per_skill": 349.42,
+    "mean_immediate_acc_pct": 25.0,
+    "mean_raw_kib_per_skill": 487.88,
+    "mean_zlib_kib_per_skill": 462.11,
     "neutral_ood_hijacks": "0/100",
     "perm_hash_diffs_of_3": 0,
     "samples": [
@@ -83,7 +85,7 @@
         "skill_id": "t00_jubilee_wal_api"
       },
       {
-        "final_acc": 0.0,
+        "final_acc": 0.5,
         "sample": {
           "gen": "For Protocol-VR9, the dosing regimen for a patient with a creatinine clearance (CrCl) of 25 mL/min would be as follows:\n",
           "ids": [
@@ -323,7 +325,9 @@
     ]
   },
   "kill_bars": {
-    "K_G1_passed": true,
+    "K_G1_passed": false,
+    "K_G1_passed_vs_tuned_baseline": false,
+    "K_G1_passed_vs_untuned_control": true,
     "K_G2_passed": true,
     "K_G3_passed": true,
     "K_G4_passed": true,
@@ -409,7 +413,7 @@
         }
       }
     ],
-    "wall_clock_sec": 143.48,
+    "wall_clock_sec": 148.81,
     "weight_decay": 0.0
   },
   "seqlora_tuned_baseline": {
@@ -492,8 +496,8 @@
         }
       }
     ],
-    "wall_clock_sec": 110.61,
+    "wall_clock_sec": 109.4,
     "weight_decay": 0.01
   },
-  "wall_clock_sec": 635.58
+  "wall_clock_sec": 726.31
 }

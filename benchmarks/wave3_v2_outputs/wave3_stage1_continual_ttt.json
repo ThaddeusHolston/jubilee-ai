@@ -1,0 +1,21 @@
+{
+  "all_kill_bars_passed": true,
+  "ctt1_snapshot_bytes": 6157,
+  "d_model": 3584,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "excise_3_spans_ms": 0.4096,
+  "excise_tree_node_visits": 22,
+  "hot_eq_cold": {
+    "cold_ctt1_sha256": "d8486cf69abd019eb530568ff9b9048247117d84e692bd5f41cbcbfe11b04b99",
+    "erased_events": 12,
+    "hot_ctt1_sha256": "d8486cf69abd019eb530568ff9b9048247117d84e692bd5f41cbcbfe11b04b99",
+    "max_abs_query_diff": 0.0,
+    "passed": true,
+    "surviving_events": 56,
+    "verification_scope": "stored_event_level_exact_ctt1"
+  },
+  "ingest_ms_per_step": 0.2937,
+  "tombstone_reingest_admitted": 0,
+  "veto_deny_enforced": true,
+  "wall_clock_sec": 0.81
+}

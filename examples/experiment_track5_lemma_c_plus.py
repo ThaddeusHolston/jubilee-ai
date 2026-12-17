@@ -25,6 +25,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import platform
 import sys
 import time
@@ -35,7 +36,7 @@ from typing import Any, Dict, List, Sequence, Tuple
 import numpy as np
 
 ROOT_SRC = Path(__file__).resolve().parents[1] / "src"
-if str(ROOT_SRC) not in sys.path:
+if os.environ.get("JUBILEE_TEST_INSTALLED") != "1" and str(ROOT_SRC) not in sys.path:
     sys.path.insert(0, str(ROOT_SRC))
 
 from jubilee_ai import (

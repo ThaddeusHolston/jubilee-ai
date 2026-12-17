@@ -24,8 +24,10 @@ import numpy as np
 from . import __version__
 from .audit_ledger import (
     CStarTwoPhaseSemilattice,
+    DEFAULT_MAX_JSON_BYTES,
     RootCredential,
     canonical_json_bytes,
+    loads_strict_json,
     sha256_array,
     sha256_bytes,
 )
@@ -44,6 +46,7 @@ from .router import SkillLane
 from .silicon import (
     ABSTAIN_TOKEN,
     NvmlEnergyMonitor,
+    _reject_duplicate_json_keys,
     audit_signed_receipt_envelope,
     audit_silicon_receipt,
     compute_kernel_source_sha256,
@@ -285,6 +288,7 @@ def run_full_5plane_verification(*, seed: int = 20261210) -> Dict[str, Any]:
     }
     manifest_sha = sha256_bytes(canonical_json_bytes(manifest))
 
+    tree_sha = compute_kernel_source_sha256()
     silicon_payload = {
         "manifest_sha256": manifest_sha,
         "epistemic_tag": "OFFLINE_SELF_VERIFICATION_CPU",
@@ -292,7 +296,8 @@ def run_full_5plane_verification(*, seed: int = 20261210) -> Dict[str, Any]:
             "python_version": platform.python_version(),
             "numpy_version": np.__version__,
             "platform": platform.platform(),
-            "kernel_source_sha256": compute_kernel_source_sha256(),
+            "kernel_source_sha256": tree_sha,
+            "engine_source_tree_sha256": tree_sha,
             "driver_version": None,
             "cuda_version": None,
             "torch_version": None,
@@ -423,6 +428,8 @@ def run_full_5plane_verification(*, seed: int = 20261210) -> Dict[str, Any]:
         "root_id": root.root_id,
         "root_fingerprint": root.public_key_fingerprint(),
         "hmac_signature": root.sign_receipt_payload(payload_sha),
+        "ed25519_public_key_hex": root.ed25519_public_key_hex(),
+        "ed25519_signature": root.sign_receipt_ed25519(payload_sha),
         "payload": payload,
     }
 
@@ -434,9 +441,9 @@ def _validate_non_negative_seed(seed: int) -> Optional[str]:
 
 
 def _validate_output_path(raw_path: str, flag_name: str) -> Tuple[Optional[Path], Optional[str]]:
-    if not raw_path or "\x00" in raw_path:
+    if not isinstance(raw_path, str) or not raw_path.strip() or "\x00" in raw_path:
         return None, f"Invalid {flag_name}: path must be a non-empty valid file path."
-    p = Path(raw_path)
+    p = Path(raw_path.strip())
     if ".." in p.parts:
         return None, f"Invalid {flag_name} {raw_path!r}: parent directory traversal ('..') is forbidden."
     if p.exists() and p.is_dir():
@@ -499,26 +506,65 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit(args: argparse.Namespace) -> int:
-    if args.receipt:
-        rec_path = Path(args.receipt)
+    receipt_arg = getattr(args, "receipt", None)
+    receipt_audit_flags_used = any(
+        (
+            bool(getattr(args, "manifest", "")),
+            bool(getattr(args, "expected_manifest_sha", "")),
+            bool(getattr(args, "root_seed", "")),
+            bool(getattr(args, "root_seed_env", "")),
+            bool(getattr(args, "root_id", "")),
+            bool(getattr(args, "public_key_hex", "")),
+            bool(getattr(args, "allow_embedded_manifest", False)),
+            bool(getattr(args, "require_signature", False)),
+            bool(getattr(args, "unsafe_allow_unsigned", False)),
+            bool(getattr(args, "allow_dev_signing_mode", False)),
+            bool(getattr(args, "require_live_gpu", False)),
+            bool(getattr(args, "verify_kernel_sha", False)),
+            bool(getattr(args, "expected_script_sha", "")),
+            bool(getattr(args, "require_complete_stages", False)),
+            bool(getattr(args, "require_kill_bars_passed", False)),
+        )
+    )
+    if receipt_arg is None and receipt_audit_flags_used:
+        _emit_cli_error(
+            "Receipt-verification flags require an explicit --receipt <path> argument; refusing to fall back to self-audit.",
+            json_verdict=True,
+            reason_code="NEG_00_MISSING_RECEIPT_ARGUMENT",
+        )
+        return 2
+    if receipt_arg is not None:
+        if not isinstance(receipt_arg, str) or not receipt_arg.strip():
+            return _emit_cli_error(
+                "Invalid empty --receipt path; refusing to fall back to self-audit.",
+                json_verdict=True,
+                reason_code="NEG_00_INVALID_RECEIPT_PATH",
+            )
+        rec_path = Path(receipt_arg)
         if not rec_path.exists():
             return _emit_cli_error(
-                f"Receipt file not found: {args.receipt}",
+                f"Receipt file not found: {receipt_arg}",
                 json_verdict=True,
                 reason_code="NEG_00_RECEIPT_NOT_FOUND",
             )
         if rec_path.is_dir():
             return _emit_cli_error(
-                f"Receipt path is a directory, expected a JSON file: {args.receipt}",
+                f"Receipt path is a directory, expected a JSON file: {receipt_arg}",
                 json_verdict=True,
                 reason_code="NEG_00_INVALID_RECEIPT_PATH",
             )
         try:
-            raw_text = rec_path.read_text(encoding="utf-8")
-            data = json.loads(raw_text)
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
+            file_size = rec_path.stat().st_size
+            if file_size > DEFAULT_MAX_JSON_BYTES:
+                return _emit_cli_error(
+                    f"Receipt file size ({file_size} B) exceeds maximum allowed ({DEFAULT_MAX_JSON_BYTES} B).",
+                    json_verdict=True,
+                    reason_code="NEG_00_RECEIPT_TOO_LARGE",
+                )
+            data = loads_strict_json(rec_path.read_bytes())
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError, TypeError) as exc:
             return _emit_cli_error(
-                f"Failed to read/parse receipt JSON ({args.receipt}): {type(exc).__name__}: {exc}",
+                f"Failed to read/parse receipt JSON ({receipt_arg}): {type(exc).__name__}: {exc}",
                 json_verdict=True,
                 reason_code="NEG_00_MALFORMED_RECEIPT_JSON",
             )
@@ -541,27 +587,51 @@ def _cmd_audit(args: argparse.Namespace) -> int:
                     reason_code="NEG_06_MISSING_ROOT_SEED_ENV",
                 )
         elif getattr(args, "root_seed", ""):
+            sys.stderr.write(
+                "jubilee-ai: warning: --root-seed exposes secret material in process argv; "
+                "prefer --public-key-hex (offline Ed25519) or --root-seed-env.\n"
+            )
             seed_val = args.root_seed
 
         if seed_val:
             rid = getattr(args, "root_id", "") or str(data.get("root_id") or "jubilee-root-v1")
-            root_cred = RootCredential.from_seed(seed_val.encode("utf-8"), root_id=rid)
+            try:
+                root_cred = RootCredential.from_seed(seed_val.encode("utf-8"), root_id=rid)
+            except (ValueError, TypeError, UnicodeEncodeError) as exc:
+                return _emit_cli_error(
+                    f"Invalid root credential parameters: {exc}",
+                    json_verdict=True,
+                    reason_code="NEG_06_INVALID_ROOT_CREDENTIAL",
+                )
 
         manifest_path = Path(args.manifest) if getattr(args, "manifest", "") else None
         expected_sha = args.expected_manifest_sha or None
-        res = audit_signed_receipt_envelope(
-            data,
-            expected_manifest_sha=expected_sha,
-            manifest_path=manifest_path,
-            root_credential=root_cred,
-            require_live_gpu_anchors=args.require_live_gpu,
-            expected_kernel_sha=(compute_kernel_source_sha256() if getattr(args, "verify_kernel_sha", False) else None),
-            expected_script_sha=(getattr(args, "expected_script_sha", "") or None),
-            require_complete_stages=bool(getattr(args, "require_complete_stages", False)),
-            require_kill_bars_passed=bool(getattr(args, "require_kill_bars_passed", False)),
-            allow_embedded_manifest=bool(getattr(args, "allow_embedded_manifest", False)),
-            require_signature=bool(getattr(args, "require_signature", False)),
-        )
+        pub_key_hex = getattr(args, "public_key_hex", "") or None
+        unsafe_unsigned = bool(getattr(args, "unsafe_allow_unsigned", False))
+        # Fail-closed default (`require_signature=True` unless caller explicitly opts into `--unsafe-allow-unsigned`)
+        require_sig = not unsafe_unsigned or bool(getattr(args, "require_signature", False))
+        try:
+            res = audit_signed_receipt_envelope(
+                data,
+                expected_manifest_sha=expected_sha,
+                manifest_path=manifest_path,
+                root_credential=root_cred,
+                expected_public_key_hex=pub_key_hex,
+                require_live_gpu_anchors=args.require_live_gpu,
+                expected_kernel_sha=(compute_kernel_source_sha256() if getattr(args, "verify_kernel_sha", False) else None),
+                expected_script_sha=(getattr(args, "expected_script_sha", "") or None),
+                require_complete_stages=bool(getattr(args, "require_complete_stages", False)),
+                require_kill_bars_passed=bool(getattr(args, "require_kill_bars_passed", False)),
+                allow_embedded_manifest=bool(getattr(args, "allow_embedded_manifest", False)),
+                require_signature=require_sig,
+                allow_dev_signing_mode=bool(getattr(args, "allow_dev_signing_mode", False)),
+            )
+        except (ValueError, TypeError, RecursionError, UnicodeError) as exc:
+            return _emit_cli_error(
+                f"Fail-closed receipt audit error: {type(exc).__name__}: {exc}",
+                json_verdict=True,
+                reason_code="NEG_00_AUDIT_EXECUTION_ERROR",
+            )
         sys.stdout.write(canonical_json_bytes(res).decode("ascii"))
         return 0 if res["verdict"] == "ACCEPT" else 1
 
@@ -569,12 +639,14 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     root = RootCredential.from_seed(b"jubilee_ai_audit_self_check_root_v1")
     manifest = {"package": "jubilee-ai", "version": __version__, "protocol": "jubilee_ai_audit_self_check"}
     manifest_sha = sha256_bytes(canonical_json_bytes(manifest))
+    self_tree_sha = compute_kernel_source_sha256()
     base_payload = {
         "manifest_sha256": manifest_sha,
         "epistemic_tag": "OFFLINE_SELF_VERIFICATION_CPU",
         "environment_anchors": {
             "python_version": platform.python_version(),
-            "kernel_source_sha256": compute_kernel_source_sha256(),
+            "kernel_source_sha256": self_tree_sha,
+            "engine_source_tree_sha256": self_tree_sha,
         },
         "tests": {
             "c1": {"status": "PASS", "pinned_bitwise_mismatches": 0, "control_failed": True, "control_bitwise_mismatches": 42},
@@ -593,6 +665,8 @@ def _cmd_audit(args: argparse.Namespace) -> int:
         "frozen_manifest": manifest,
         "root_id": root.root_id,
         "hmac_signature": root.sign_receipt_payload(p_sha),
+        "ed25519_public_key_hex": root.ed25519_public_key_hex(),
+        "ed25519_signature": root.sign_receipt_ed25519(p_sha),
         "payload": base_payload,
     }
     suite = run_sr47_extended_neg_suite(signed_env, manifest_sha, root_credential=root)
@@ -643,6 +717,102 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return 0 if audit.passed else 1
 
 
+def _cmd_planetary_audit(_args: argparse.Namespace) -> int:
+    """Run all 5 v10.0.0 Planetary Scale Crown self-audit gates offline."""
+    from .planetary_generations_v10 import (
+        CompilationFeasibilityCertifier,
+        FractionalCoverGenerationalFirewall,
+        LinearPortGenerationTransporter,
+    )
+    from .planetary_privacy_v10 import (
+        DiscreteGaussianScaleCalibrator,
+        PrecisionBandedAccrualMechanism,
+        RankOneToeplitzJoinLeaveMechanism,
+        SovereignVsCommonsGate,
+    )
+    from .planetary_storage_routing_v10 import (
+        BalancedTradeClosureAuditor,
+        CanonicalCoveringZeroFNRouter,
+        OmittedSiblingBlockAnchorStore,
+        TernaryDifferenceCohortTree,
+    )
+
+    m1 = PrecisionBandedAccrualMechanism(1024, 1).report()
+    m16 = PrecisionBandedAccrualMechanism(1024, 16).report()
+    r3 = RankOneToeplitzJoinLeaveMechanism(1024).report()
+    cal = DiscreteGaussianScaleCalibrator.calibrate_min_integer_scale(1.0, 1e-3)
+    sov = SovereignVsCommonsGate.classify_skill_zone(0.98, 0.02, 1.0)
+    g1_privacy = (
+        m1.max_post_window_whitener_leak == 0.0
+        and m1.kappa_mechanism < 0.25 * m1.kappa_instant_freeze
+        and m16.kappa_mechanism < m16.kappa_block_restart
+        and r3.rank_one_kappa < r3.ct2_cap_kappa
+        and cal.min_integer_scale_s == 7
+        and bool(sov["must_isolate"])
+    )
+
+    opt_b = TernaryDifferenceCohortTree.optimal_immediate_branching(1_500_000_000)
+    store = OmittedSiblingBlockAnchorStore(2, 4, branching=2, block_height=4)
+    rec = store.replace_slot(5, [10, 20, 30, 40])
+    rec_del = store.excise_slot(5)
+    cold = OmittedSiblingBlockAnchorStore(2, 4, branching=2, block_height=4)
+    g2_storage = (
+        opt_b["optimal_branching_b"] == 3
+        and opt_b["optimal_immediate_rewrites"] == 60
+        and rec.records_written <= 5
+        and rec_del.canonical_sha256 == cold.canonical_sha256()
+    )
+
+    router = CanonicalCoveringZeroFNRouter(intrinsic_dim=2, query_radius_rho=0.25, locality_eps=1.0)
+    router.enroll("sk_a", np.array([0.5, 0.5]))
+    hits, _ = router.query_single_read(np.array([0.6, 0.6]))
+    pack_ok = CanonicalCoveringZeroFNRouter.audit_packing_ratio(0.49, 1.0, 3).guaranteed_single_bucket
+    pack_ico = CanonicalCoveringZeroFNRouter.audit_packing_ratio(0.96, 1.0, 3).icosahedron_3d_warning
+    g3_routing = ("sk_a" in hits) and pack_ok and pack_ico
+
+    fw = FractionalCoverGenerationalFirewall(10000, 64, 1.0, 0.17, 0.01)
+    cert_ok, _ = fw.certify_cut(None)
+    cert_col, _ = fw.certify_cut([list(range(10000))])
+    T_mat = np.eye(4, 8)
+    port = LinearPortGenerationTransporter(T_mat)
+    tr = port.transport_statistics(10, np.ones(8))
+    g4_firewall = (
+        cert_ok.affine_minimax_rms_over_R < 0.01
+        and cert_col.collapse_detected
+        and cert_col.single_checkpoint_rms_floor_over_R > 0.96
+        and np.allclose(tr["sum_x_new"], np.ones(4))
+    )
+
+    c_low = CompilationFeasibilityCertifier.evaluate_clocked_stripe(1, 8192, 1.0, 0.015625)
+    c_str = CompilationFeasibilityCertifier.evaluate_clocked_stripe(4096, 8192, 1.0, 0.015625)
+    bt = BalancedTradeClosureAuditor.audit_table(3, [0, 1, 2, 3, 3, 2, 1, 4])
+    lift = BalancedTradeClosureAuditor.three_switch_six_state_additive_lift()
+    g5_compile_tw = (
+        c_low.feasible_at_target_eta
+        and (not c_str.feasible_at_target_eta)
+        and (not bool(bt["faithful_additive_recoding_exists"]))
+        and bool(lift["exact_lift_verified"])
+    )
+
+    gates = {
+        "gate1_ct2_precision_banded_privacy": g1_privacy,
+        "gate2_ct5_omitted_sibling_and_ternary": g2_storage,
+        "gate3_ct4_zero_fn_covering_router": g3_routing,
+        "gate4_ct3_fractional_cover_firewall": g4_firewall,
+        "gate5_ct1_compilation_and_two_world": g5_compile_tw,
+    }
+    all_ok = all(gates.values())
+    doc = {
+        "version": __version__,
+        "verdict": "PASS" if all_ok else "FAIL",
+        "passed_count": sum(1 for v in gates.values() if v),
+        "total_gates": len(gates),
+        "gates": gates,
+    }
+    sys.stdout.write(canonical_json_bytes(doc).decode("ascii"))
+    return 0 if all_ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="jubilee-ai",
@@ -657,12 +827,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_verify.set_defaults(func=_cmd_verify)
 
     p_audit = sub.add_parser("audit", help="Run fail-closed NEG_01..NEG_08 receipt auditor")
-    p_audit.add_argument("--receipt", type=str, default="", help="Optional signed JSON receipt file to audit")
+    p_audit.add_argument("--receipt", type=str, default=None, help="Optional signed JSON receipt file to audit")
     p_audit.add_argument("--manifest", type=str, default="", help="Preregistered frozen manifest JSON path")
     p_audit.add_argument("--expected-manifest-sha", type=str, default="", help="Expected 64-hex SHA-256 of frozen manifest")
     p_audit.add_argument("--root-seed", type=str, default="", help="Optional root seed to verify HMAC-SHA256 signature")
     p_audit.add_argument("--root-seed-env", type=str, default="", help="Env var name holding root seed (avoids argv exposure)")
     p_audit.add_argument("--root-id", type=str, default="", help="Optional root_id override for HMAC verification")
+    p_audit.add_argument(
+        "--public-key-hex",
+        type=str,
+        default="",
+        help="64-hex Ed25519 public key for offline third-party receipt signature verification (NEG_06)",
+    )
     p_audit.add_argument(
         "--allow-embedded-manifest",
         action="store_true",
@@ -671,7 +847,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument(
         "--require-signature",
         action="store_true",
-        help="Fail closed unless HMAC-SHA256 signature is cryptographically verified via --root-seed or --root-seed-env",
+        help="Enforce cryptographic HMAC/Ed25519 signature verification (now enabled by default)",
+    )
+    p_audit.add_argument(
+        "--unsafe-allow-unsigned",
+        action="store_true",
+        help="Explicit opt-out allowing unsigned receipts (NOT recommended for production audits)",
+    )
+    p_audit.add_argument(
+        "--allow-dev-signing-mode",
+        action="store_true",
+        help="Explicit opt-in allowing historical DEV_* signing_key_mode receipts (blocked in production by default)",
     )
     p_audit.add_argument("--require-live-gpu", action="store_true")
     p_audit.add_argument("--verify-kernel-sha", action="store_true", help="Require kernel_source_sha256 == current live package")
@@ -683,6 +869,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_demo = sub.add_parser("demo", help="Run fast offline learn -> compose -> unlearn -> verify demo")
     p_demo.add_argument("--seed", type=int, default=42, help="Non-negative integer RNG seed")
     p_demo.set_defaults(func=_cmd_demo)
+
+    p_plan = sub.add_parser("planetary-audit", help="Run v10.0.0 Planetary Scale 5-Crown offline self-audit")
+    p_plan.set_defaults(func=_cmd_planetary_audit)
 
     return parser
 

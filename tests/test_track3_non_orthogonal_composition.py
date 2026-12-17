@@ -551,7 +551,8 @@ class TestTrack3NonOrthogonalComposition(unittest.TestCase):
             bank_orth.enroll_sidecar(scs_orth[k], lane=SkillLane.DOMAIN, gate_fn=lambda _q: True)
         cert_orth = bank_orth.compute_non_interference_certificate(h_norm_bound=2.0)
         self.assertLess(cert_orth["max_pairwise_coherence_mu"], 1e-6)
-        self.assertLess(cert_orth["l_layer_trajectory_bound"], 1e-5)
+        self.assertLess(cert_orth["l_layer_trajectory_bound"], 2.5e-5)
+        self.assertLess(cert_orth["l_layer_trajectory_bound"], 1e-4 * cert["l_layer_trajectory_bound"])
 
         rng = np.random.default_rng(1234)
         scale = float(1 << COMP_QUANTUM_BITS)

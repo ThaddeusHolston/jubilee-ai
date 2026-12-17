@@ -467,13 +467,24 @@ class TestBreaker06GESBOursGHardening(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ExactQuantized28LayerLoRASidecar.deserialize_compact_bytes(bytes(tampered))
 
-        # Forged p4 metadata with over-cap weights must fail closed on deserialize
-        forged_mod = ExactQuantizedLoRAModule(
-            20, "q_proj",
-            DyadicInt8Factor(rng.integers(-127, 128, (2, 16), dtype=np.int8), np.full(2, 10, dtype=np.int8), 0),
-            DyadicInt8Factor(rng.integers(-127, 128, (16, 2), dtype=np.int8), np.full(2, 10, dtype=np.int8), 1),
-            rank=2, alpha=8.0, max_spectral_norm=0.35, certified_post_quant_p4=0.10,
-        )
+        # Forged p4 metadata with over-cap weights must fail closed upfront AND on deserialize
+        forged_A = DyadicInt8Factor(np.full((2, 16), 127, dtype=np.int8), np.full(2, 10, dtype=np.int8), 0)
+        forged_B = DyadicInt8Factor(np.full((16, 2), 127, dtype=np.int8), np.full(2, 10, dtype=np.int8), 1)
+        with self.assertRaises(ValueError):
+            ExactQuantizedLoRAModule(
+                20, "q_proj", forged_A, forged_B,
+                rank=2, alpha=8.0, max_spectral_norm=0.35, certified_post_quant_p4=0.10,
+            )
+        # Also verify deserializing a serialized sidecar with forged lower max_spectral_norm fails closed
+        forged_mod = object.__new__(ExactQuantizedLoRAModule)
+        object.__setattr__(forged_mod, "layer_idx", 20)
+        object.__setattr__(forged_mod, "module_name", "q_proj")
+        object.__setattr__(forged_mod, "A_dyadic", forged_A)
+        object.__setattr__(forged_mod, "B_dyadic", forged_B)
+        object.__setattr__(forged_mod, "rank", 2)
+        object.__setattr__(forged_mod, "alpha", 8.0)
+        object.__setattr__(forged_mod, "max_spectral_norm", 0.35)
+        object.__setattr__(forged_mod, "certified_post_quant_p4", 0.10)
         sc_forged = ExactQuantized28LayerLoRASidecar("forged", 28, 19, 16, "OK", 1.0, 1.5, 0.0, {(20, "q_proj"): forged_mod})
         with self.assertRaises(ValueError):
             ExactQuantized28LayerLoRASidecar.deserialize_compact_bytes(sc_forged.serialize_compact_bytes())

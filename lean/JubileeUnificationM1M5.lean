@@ -582,6 +582,76 @@ theorem jubilee_unification_m1_m5_nonvacuity_witness :
   refine ⟨rfl, rfl, by decide, rfl, ?_, by decide, rfl, rfl, rfl, rfl⟩
   intro h; cases h
 
+/-- Canonical insertion-sort + deduplication for `Nat` sets modeling `frozenset` canonicalization (`W01-A06-R2-F08`). -/
+def insertNatUnique (x : Nat) : List Nat → List Nat
+  | []      => [x]
+  | y :: ys => if x < y then x :: y :: ys else if x = y then y :: ys else y :: insertNatUnique x ys
+
+def canonNatSet : List Nat → List Nat
+  | []      => []
+  | x :: xs => insertNatUnique x (canonNatSet xs)
+
+def encodeCanonicalNatSet (xs : List Nat) : List Nat :=
+  encodeTLV (.tSet ((canonNatSet xs).map TypedVal.tInt))
+
+private theorem insertNatUnique_comm (a b : Nat) (xs : List Nat) :
+    insertNatUnique a (insertNatUnique b xs) = insertNatUnique b (insertNatUnique a xs) := by
+  induction xs with
+  | nil =>
+      by_cases hab : a < b
+      · have hba : ¬ b < a := Nat.not_lt.mpr (Nat.le_of_lt hab)
+        have hne : b ≠ a := Nat.ne_of_gt hab
+        simp [insertNatUnique, hab, hba, hne]
+      · by_cases hba : b < a
+        · have hne : a ≠ b := Nat.ne_of_gt hba
+          simp [insertNatUnique, hab, hba, hne]
+        · have heq : a = b := by omega
+          subst heq; rfl
+  | cons y ys ih =>
+      by_cases hab : a < b
+      · have hba : ¬ b < a := Nat.not_lt.mpr (Nat.le_of_lt hab)
+        have hne_ba : b ≠ a := Nat.ne_of_gt hab
+        by_cases hby : b < y
+        · have hay : a < y := Nat.lt_trans hab hby
+          simp [insertNatUnique, hay, hby, hab, hba, hne_ba]
+        · by_cases hbe : b = y
+          · subst hbe
+            simp [insertNatUnique, hab, hba, hne_ba]
+          · by_cases hay : a < y
+            · simp [insertNatUnique, hay, hby, hbe, hba, hne_ba]
+            · by_cases hae : a = y
+              · subst hae
+                simp [insertNatUnique, hby, hbe]
+              · simp [insertNatUnique, hay, hae, hby, hbe, ih]
+      · by_cases hba : b < a
+        · have hne_ab : a ≠ b := Nat.ne_of_gt hba
+          by_cases hay : a < y
+          · have hby : b < y := Nat.lt_trans hba hay
+            simp [insertNatUnique, hay, hby, hab, hba, hne_ab]
+          · by_cases hae : a = y
+            · subst hae
+              simp [insertNatUnique, hab, hba, hne_ab]
+            · by_cases hby : b < y
+              · simp [insertNatUnique, hay, hae, hby, hab, hne_ab]
+              · by_cases hbe : b = y
+                · subst hbe
+                  simp [insertNatUnique, hay, hae]
+                · simp [insertNatUnique, hay, hae, hby, hbe, ih]
+        · have heq : a = b := by omega
+          subst heq; rfl
+
+/-- M3-B (`W01-A06-R2-F08`): Canonical sorted-deduplicated set TLV encoding is strictly permutation-invariant! -/
+theorem m3_canonical_set_perm_invariant {xs ys : List Nat} (hperm : xs.Perm ys) :
+    encodeCanonicalNatSet xs = encodeCanonicalNatSet ys := by
+  have hcanon : canonNatSet xs = canonNatSet ys := by
+    induction hperm with
+    | nil => rfl
+    | cons x _ ih => simp [canonNatSet, ih]
+    | swap x y zs => simp [canonNatSet, insertNatUnique_comm]
+    | trans _ _ ih1 ih2 => exact ih1.trans ih2
+  simp [encodeCanonicalNatSet, hcanon]
+
+#print axioms m3_canonical_set_perm_invariant
 #print axioms m1_kleeneAll_pass_iff
 #print axioms m2_incremental_wal_eq_full_snapshot_fold
 #print axioms m2_cstar_gset_join_assoc

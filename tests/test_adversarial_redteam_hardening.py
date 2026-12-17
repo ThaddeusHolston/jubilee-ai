@@ -510,11 +510,25 @@ class TestAdversarialRedTeamHardening(unittest.TestCase):
         self.assertTrue(router.enroll(sl_safe))
 
         # 3a. R1.4 actual router LLR strict concavity on E, H, E_pay, and H_mid
-        def _inv_cov(m):
+        def _inv_cov_local(m):
             inv = np.eye(m.dim, dtype=np.float64) / m.var_perp
             for j in range(m.u_orth_fp16.shape[0]):
-                u = m.u_orth_fp16[j]
+                u = np.asarray(m.u_orth_fp16[j], dtype=np.float64)
                 inv += (1.0 / m.eig_reg[j] - 1.0 / m.var_perp) * np.outer(u, u)
+            return inv
+
+        def _inv_sqrt_cov(m):
+            inv_sq = np.eye(m.dim, dtype=np.float64) / math.sqrt(m.var_perp)
+            for j in range(m.u_orth_fp16.shape[0]):
+                u = np.asarray(m.u_orth_fp16[j], dtype=np.float64)
+                inv_sq += (1.0 / math.sqrt(m.eig_reg[j]) - 1.0 / math.sqrt(m.var_perp)) * np.outer(u, u)
+            return inv_sq
+
+        def _inv_cov(m):
+            inv = _inv_cov_local(m)
+            if getattr(m, "whitening_ref", None) is not None:
+                w_mhalf = _inv_sqrt_cov(m.whitening_ref)
+                return w_mhalf @ inv @ w_mhalf
             return inv
 
         alpha = router.config.vmf_mix_alpha

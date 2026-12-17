@@ -1,0 +1,148 @@
+{
+  "all_kill_bars_passed": true,
+  "epistemic_tag": "EMPIRICAL_ON_SILICON",
+  "joint_fisher_32kib_codec_15task": {
+    "accuracy_drop_pp": -0.1333,
+    "compressed_32kib_macro_acc_pct": 78.3048,
+    "del_sha_mismatches": 0,
+    "head_only_drop_pp": 0.2667,
+    "max_packet_bytes": 32671,
+    "mean_packet_bytes": 29961.0,
+    "per_task_acc": {
+      "agnews": {
+        "compressed_32kib_pct": 84.0,
+        "head_only_pct": 83.0,
+        "raw_pct": 83.0,
+        "route_changes": 3,
+        "router_only_pct": 84.0
+      },
+      "amazon": {
+        "compressed_32kib_pct": 50.0,
+        "head_only_pct": 49.0,
+        "raw_pct": 49.0,
+        "route_changes": 8,
+        "router_only_pct": 49.0
+      },
+      "boolq": {
+        "compressed_32kib_pct": 83.0,
+        "head_only_pct": 83.0,
+        "raw_pct": 83.0,
+        "route_changes": 5,
+        "router_only_pct": 83.0
+      },
+      "cb": {
+        "compressed_32kib_pct": 78.57,
+        "head_only_pct": 78.57,
+        "raw_pct": 78.57,
+        "route_changes": 0,
+        "router_only_pct": 78.57
+      },
+      "copa": {
+        "compressed_32kib_pct": 97.0,
+        "head_only_pct": 97.0,
+        "raw_pct": 97.0,
+        "route_changes": 0,
+        "router_only_pct": 97.0
+      },
+      "dbpedia": {
+        "compressed_32kib_pct": 92.0,
+        "head_only_pct": 92.0,
+        "raw_pct": 92.0,
+        "route_changes": 2,
+        "router_only_pct": 92.0
+      },
+      "imdb": {
+        "compressed_32kib_pct": 88.0,
+        "head_only_pct": 88.0,
+        "raw_pct": 88.0,
+        "route_changes": 1,
+        "router_only_pct": 88.0
+      },
+      "mnli": {
+        "compressed_32kib_pct": 85.0,
+        "head_only_pct": 85.0,
+        "raw_pct": 85.0,
+        "route_changes": 2,
+        "router_only_pct": 85.0
+      },
+      "multirc": {
+        "compressed_32kib_pct": 72.0,
+        "head_only_pct": 69.0,
+        "raw_pct": 69.0,
+        "route_changes": 6,
+        "router_only_pct": 72.0
+      },
+      "qqp": {
+        "compressed_32kib_pct": 80.0,
+        "head_only_pct": 80.0,
+        "raw_pct": 80.0,
+        "route_changes": 3,
+        "router_only_pct": 80.0
+      },
+      "rte": {
+        "compressed_32kib_pct": 82.0,
+        "head_only_pct": 82.0,
+        "raw_pct": 82.0,
+        "route_changes": 4,
+        "router_only_pct": 82.0
+      },
+      "sst2": {
+        "compressed_32kib_pct": 99.0,
+        "head_only_pct": 98.0,
+        "raw_pct": 98.0,
+        "route_changes": 3,
+        "router_only_pct": 99.0
+      },
+      "wic": {
+        "compressed_32kib_pct": 74.0,
+        "head_only_pct": 72.0,
+        "raw_pct": 73.0,
+        "route_changes": 7,
+        "router_only_pct": 75.0
+      },
+      "yahoo": {
+        "compressed_32kib_pct": 58.0,
+        "head_only_pct": 59.0,
+        "raw_pct": 62.0,
+        "route_changes": 1,
+        "router_only_pct": 61.0
+      },
+      "yelp": {
+        "compressed_32kib_pct": 52.0,
+        "head_only_pct": 53.0,
+        "raw_pct": 53.0,
+        "route_changes": 2,
+        "router_only_pct": 52.0
+      }
+    },
+    "per_task_bytes": {
+      "agnews": 29961,
+      "amazon": 30232,
+      "boolq": 29419,
+      "cb": 29690,
+      "copa": 29419,
+      "dbpedia": 32671,
+      "imdb": 29419,
+      "mnli": 29690,
+      "multirc": 29419,
+      "qqp": 29419,
+      "rte": 29419,
+      "sst2": 29419,
+      "wic": 29419,
+      "yahoo": 31587,
+      "yelp": 30232
+    },
+    "raw_routed_macro_acc_pct": 78.1714,
+    "route_changes_total": 47,
+    "router_only_drop_pp": -0.3333,
+    "total_test_evals": 1456
+  },
+  "lemma_cpp_full_vocab_152064": {
+    "acc_delta_pp": 0.0,
+    "locked_own_task_acc_pct": 82.5,
+    "max_locked_outside_ce_drift_nats": 4.257011410047085e-15,
+    "max_unlocked_outside_ce_drift_nats": 24.132798,
+    "unlocked_own_task_acc_pct": 82.5
+  },
+  "wall_clock_sec": 94.08
+}

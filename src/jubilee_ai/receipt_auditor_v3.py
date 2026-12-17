@@ -1,0 +1,949 @@
+"""Jubilee AI v3.0 Fail-Closed Scientific Receipt Auditor (`NEG_01..NEG_10`).
+
+Extends `jubilee_ai.silicon.audit_signed_receipt_envelope` (`NEG_01..NEG_08`) with two
+mandatory v3.0 scientific-integrity and cryptographic anti-rollback gates closing the
+empirical and formal gaps documented in `W11-A75` & `OP77-R2`:
+  - `NEG_09_PAIRED_STATISTICAL_POWER_AND_BASELINE_PARITY`:
+      Fails closed unless EVERY claimed accuracy win carries:
+        1. `>= 3` distinct preregistered seeds with 100% seed execution parity (no cherry-picking),
+        2. Paired item-level binary outcomes `(candidate_correct[i], baseline_correct[i])` in `{0, 1}`,
+        3. Independently verified exact two-sided McNemar test (`p_exact <= alpha`, `n10 > n01`),
+        4. Independently verified deterministic BCa 95% bootstrap CI (`n_boot >= 1000`, `low > 0`),
+        5. Active-gate non-vacuity (`min_diff > 0` across every executed seed), AND
+        6. Matched total byte & FLOP accounting for both candidate and baseline under the same protocol.
+  - `NEG_10_EXTERNAL_MONOTONIC_ANCHOR_AND_V3_TREE_BINDING`:
+      Fails closed if:
+        1. External anti-rollback witness (`ExternalMonotonicAnchor` / signed Ed25519 checkpoint)
+           is missing, invalidly signed, or mismatches `(epoch, tip_digest)` (catching both
+           `local_epoch < ext_epoch` and equal-epoch tip equivocation, including against live
+           out-of-band external anchor state),
+        2. `environment_anchors.engine_source_tree_sha256` is missing or mismatches the live
+           `compute_engine_source_tree_sha256()` digest, OR
+        3. `DEV_CHECKSUM_ONLY` appears anywhere in the receipt without BOTH an explicit
+           auditor `allow_non_publishable_dev=True` opt-in AND explicit `non_publishable_dev: True`
+           watermarks (which still mark `publishable: False`).
+
+Zero `assert` statements (`python -O -B` invariant-safe), zero outbound network calls,
+pure Python + NumPy + `jubilee_ai`.
+"""
+
+from __future__ import annotations
+
+import hmac
+import math
+from fractions import Fraction
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
+
+from jubilee_ai._guards import require_finite_float, require_strict_int, require_utf8_str
+from jubilee_ai.audit_ledger import RootCredential, sanitize_for_json
+from jubilee_ai.silicon import (
+    ABSTAIN_TOKEN,
+    _get_benchmark_envelope_schema,
+    audit_signed_receipt_envelope,
+    compute_engine_source_tree_sha256,
+)
+
+from .external_anchor_v3 import (
+    ExternalMonotonicAnchor,
+    SignedAnchorCheckpoint,
+    verify_local_against_external_witness,
+)
+
+DEFAULT_V3_ALPHA: float = 0.05
+MIN_PREREGISTERED_SEEDS: int = 3
+MIN_BCA_BOOTSTRAP_SAMPLES: int = 1000
+_HEX_CHARS: frozenset[str] = frozenset("0123456789abcdefABCDEF")
+
+
+def _is_strict_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool)
+
+
+def _is_finite_real(val: Any) -> bool:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
+
+
+def _is_hex64(val: Any) -> bool:
+    return type(val) is str and len(val) == 64 and all(ch in _HEX_CHARS for ch in val)
+
+
+def _norm_cdf(z: float) -> float:
+    """Standard normal CDF Phi(z) using stdlib `math.erfc`."""
+    return 0.5 * math.erfc(-float(z) / math.sqrt(2.0))
+
+
+def _norm_ppf(p: float) -> float:
+    """High-precision deterministic inverse standard normal CDF Phi^{-1}(p) via bisection."""
+    pf = require_finite_float(p, "p", min_value=0.0, max_value=1.0, strict_min=True, strict_max=True)
+    lo, hi = -12.0, 12.0
+    for _ in range(84):
+        mid = 0.5 * (lo + hi)
+        if _norm_cdf(mid) < pf:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
+def exact_mcnemar_two_sided_p(n10: int, n01: int) -> float:
+    """Exact two-sided McNemar test p-value via exact Binomial(n10 + n01, 0.5) tail sum.
+
+    Uses exact integer combinatorics (`math.comb`) and exact rational/bit-shift scaling so
+    large discordant counts never overflow IEEE-754 double precision.
+    """
+    a = require_strict_int(n10, "n10", min_value=0)
+    b = require_strict_int(n01, "n01", min_value=0)
+    m = a + b
+    if m == 0:
+        return 1.0
+    k = min(a, b)
+    tail_sum = 0
+    for j in range(k + 1):
+        tail_sum += math.comb(m, j)
+    num = 2 * tail_sum
+    if num >= (1 << m):
+        return 1.0
+    if m <= 2000:
+        return min(1.0, float(Fraction(num, 1 << m)))
+    bl = num.bit_length()
+    shift = max(0, bl - 64)
+    return min(1.0, max(0.0, math.ldexp(float(num >> shift), shift - m)))
+
+
+MAX_BCA_BOOTSTRAP_SAMPLES: int = 100_000
+MIN_BCA_ALPHA: float = 1e-12
+
+
+def compute_bca_paired_accuracy_ci(
+    diffs: Sequence[int],
+    *,
+    n_boot: int = 2000,
+    alpha: float = DEFAULT_V3_ALPHA,
+    boot_seed: int = 20261213,
+) -> Tuple[float, float]:
+    """Deterministic Bias-Corrected and Accelerated (BCa) bootstrap CI for paired accuracy deltas.
+
+    `diffs` must be a non-empty sequence of strict integers in `{-1, 0, +1}` (`c_i - b_i`).
+    Uses `np.random.Generator(np.random.PCG64(boot_seed))` and exact closed-form O(n) jackknife
+    acceleration so producer and auditor agree deterministically down to `1e-12`.
+    """
+    nb = require_strict_int(
+        n_boot, "n_boot", min_value=MIN_BCA_BOOTSTRAP_SAMPLES, max_value=MAX_BCA_BOOTSTRAP_SAMPLES
+    )
+    al = require_finite_float(alpha, "alpha", min_value=MIN_BCA_ALPHA, max_value=0.5, strict_max=True)
+    seed_i = require_strict_int(boot_seed, "boot_seed", min_value=0)
+    if isinstance(diffs, (str, bytes, bytearray, memoryview)):
+        raise TypeError("diffs must be a sequence of integers in {-1, 0, 1}.")
+    clean_diffs: List[int] = []
+    for idx, d in enumerate(diffs):
+        if not _is_strict_int(d) or d not in (-1, 0, 1):
+            raise ValueError(f"diffs[{idx}] must be a strict int in {{-1, 0, 1}}, got {d!r}.")
+        clean_diffs.append(int(d))
+    n = len(clean_diffs)
+    if n < 2:
+        raise ValueError(f"BCa bootstrap CI requires at least 2 paired items, got {n}.")
+
+    arr = np.asarray(clean_diffs, dtype=np.float64)
+    theta_hat = float(np.mean(arr))
+
+    rng = np.random.Generator(np.random.PCG64(seed_i))
+    boot_means = np.empty(nb, dtype=np.float64)
+    chunk = 500
+    pos = 0
+    while pos < nb:
+        k = min(chunk, nb - pos)
+        idx_mat = rng.integers(0, n, size=(k, n))
+        boot_means[pos : pos + k] = np.mean(arr[idx_mat], axis=1)
+        pos += k
+
+    # Exact closed-form leave-one-out jackknife for sample mean:
+    # theta_dot - theta_(-i) = (arr[i] - theta_hat) / (n - 1)
+    u = (arr - theta_hat) / float(n - 1)
+    u2_sum = float(np.sum(u * u))
+    if u2_sum <= 0.0:
+        return theta_hat, theta_hat
+    a_hat = float(np.sum(u * u * u)) / (6.0 * (u2_sum ** 1.5))
+
+    less_frac = float(np.mean(boot_means < theta_hat))
+    eps_p = 0.5 / float(nb)
+    less_clamped = min(max(less_frac, eps_p), 1.0 - eps_p)
+    z0 = _norm_ppf(less_clamped)
+
+    z_lo = _norm_ppf(al / 2.0)
+    z_hi = _norm_ppf(1.0 - al / 2.0)
+
+    def _bca_quantile_level(z_alpha: float) -> float:
+        num_z = z0 + z_alpha
+        den = 1.0 - a_hat * num_z
+        if den <= 1e-12:
+            return 0.0 if z_alpha < 0.0 else 1.0
+        return min(max(_norm_cdf(z0 + num_z / den), 0.0), 1.0)
+
+    q_lo = _bca_quantile_level(z_lo)
+    q_hi = _bca_quantile_level(z_hi)
+    if q_lo > q_hi:
+        q_lo, q_hi = q_hi, q_lo
+
+    low = float(np.quantile(boot_means, q_lo))
+    high = float(np.quantile(boot_means, q_hi))
+    return low, high
+
+
+def build_paired_benchmark_record(
+    *,
+    benchmark_id: str,
+    preregistered_seeds: Sequence[int],
+    per_seed_outcomes: Mapping[int, Tuple[Sequence[int], Sequence[int]]],
+    per_seed_min_diff: Mapping[int, float],
+    protocol_id: str,
+    candidate_total_bytes: int,
+    candidate_total_flops: int,
+    baseline_total_bytes: int,
+    baseline_total_flops: int,
+    candidate_byte_breakdown: Optional[Mapping[str, int]] = None,
+    baseline_byte_breakdown: Optional[Mapping[str, int]] = None,
+    alpha: float = DEFAULT_V3_ALPHA,
+    n_boot: int = 2000,
+    boot_seed: int = 20261213,
+    claims_accuracy_win: bool = True,
+) -> Dict[str, Any]:
+    """Construct a canonical paired-benchmark record whose statistics match `NEG_09` re-derivation."""
+    bid = require_utf8_str(benchmark_id, "benchmark_id", allow_empty=False, max_bytes=256)
+    pid = require_utf8_str(protocol_id, "protocol_id", allow_empty=False, max_bytes=256)
+    seeds_list = [require_strict_int(s, "preregistered_seed") for s in preregistered_seeds]
+    if len(set(seeds_list)) != len(seeds_list):
+        raise ValueError("preregistered_seeds must contain distinct integers.")
+
+    all_diffs: List[int] = []
+    n10 = 0
+    n01 = 0
+    n11 = 0
+    n00 = 0
+    serialized_outcomes: Dict[str, Dict[str, List[int]]] = {}
+    serialized_min_diffs: Dict[str, float] = {}
+
+    for s in seeds_list:
+        if s not in per_seed_outcomes:
+            raise ValueError(f"Missing paired outcomes for preregistered seed {s}.")
+        cand_seq, base_seq = per_seed_outcomes[s]
+        c_list = [require_strict_int(v, "candidate_correct", min_value=0, max_value=1) for v in cand_seq]
+        b_list = [require_strict_int(v, "baseline_correct", min_value=0, max_value=1) for v in base_seq]
+        if len(c_list) == 0 or len(c_list) != len(b_list):
+            raise ValueError(f"Seed {s} paired outcomes must be non-empty and equal-length.")
+        serialized_outcomes[str(s)] = {"candidate_correct": c_list, "baseline_correct": b_list}
+        md = require_finite_float(per_seed_min_diff[s], f"min_diff[{s}]")
+        serialized_min_diffs[str(s)] = md
+        for c, b in zip(c_list, b_list):
+            all_diffs.append(c - b)
+            if c == 1 and b == 0:
+                n10 += 1
+            elif c == 0 and b == 1:
+                n01 += 1
+            elif c == 1 and b == 1:
+                n11 += 1
+            else:
+                n00 += 1
+
+    total_items = len(all_diffs)
+    acc_delta = float(sum(all_diffs)) / float(total_items)
+    p_mcnemar = exact_mcnemar_two_sided_p(n10, n01)
+    ci_lo, ci_hi = compute_bca_paired_accuracy_ci(
+        all_diffs, n_boot=n_boot, alpha=alpha, boot_seed=boot_seed
+    )
+
+    cand_acct: Dict[str, Any] = {
+        "protocol_id": pid,
+        "total_bytes": require_strict_int(candidate_total_bytes, "candidate_total_bytes", min_value=1),
+        "total_flops": require_strict_int(candidate_total_flops, "candidate_total_flops", min_value=1),
+    }
+    if candidate_byte_breakdown is not None:
+        cand_acct["byte_breakdown"] = {
+            str(k): require_strict_int(v, f"candidate.byte_breakdown[{k}]", min_value=0)
+            for k, v in candidate_byte_breakdown.items()
+        }
+
+    base_acct: Dict[str, Any] = {
+        "protocol_id": pid,
+        "total_bytes": require_strict_int(baseline_total_bytes, "baseline_total_bytes", min_value=1),
+        "total_flops": require_strict_int(baseline_total_flops, "baseline_total_flops", min_value=1),
+    }
+    if baseline_byte_breakdown is not None:
+        base_acct["byte_breakdown"] = {
+            str(k): require_strict_int(v, f"baseline.byte_breakdown[{k}]", min_value=0)
+            for k, v in baseline_byte_breakdown.items()
+        }
+
+    return {
+        "benchmark_id": bid,
+        "claims_accuracy_win": bool(claims_accuracy_win),
+        "alpha": float(alpha),
+        "preregistered_seeds": list(seeds_list),
+        "executed_seeds": list(seeds_list),
+        "per_seed_paired_outcomes": serialized_outcomes,
+        "paired_summary": {
+            "n_items_total": total_items,
+            "n11": n11,
+            "n10": n10,
+            "n01": n01,
+            "n00": n00,
+            "accuracy_delta": acc_delta,
+            "mcnemar_p_two_sided": p_mcnemar,
+        },
+        "bca_ci_95": {
+            "low": ci_lo,
+            "high": ci_hi,
+            "n_boot": int(n_boot),
+            "boot_seed": int(boot_seed),
+        },
+        "active_gate_check": {
+            "min_diff": min(serialized_min_diffs.values()),
+            "per_seed_min_diff": serialized_min_diffs,
+        },
+        "resource_accounting": {
+            "protocol_id": pid,
+            "matched_protocol": True,
+            "candidate": cand_acct,
+            "baseline": base_acct,
+        },
+    }
+
+
+def _validate_resource_side(side: Any, expected_protocol_id: str) -> Tuple[bool, Optional[int], Optional[float]]:
+    if not isinstance(side, dict):
+        return False, None, None
+    if side.get("protocol_id") != expected_protocol_id:
+        return False, None, None
+    tb = side.get("total_bytes")
+    tf = side.get("total_flops")
+    if not _is_strict_int(tb) or tb <= 0:
+        return False, None, None
+    if not _is_finite_real(tf) or float(tf) <= 0.0:
+        return False, None, None
+    if "byte_breakdown" in side and side["byte_breakdown"] is not None:
+        bd = side["byte_breakdown"]
+        if not isinstance(bd, dict) or len(bd) == 0:
+            return False, None, None
+        bd_sum = 0
+        for v in bd.values():
+            if not _is_strict_int(v) or v < 0:
+                return False, None, None
+            bd_sum += v
+        if bd_sum != tb:
+            return False, None, None
+    return True, int(tb), float(tf)
+
+
+def audit_neg09_paired_stats_and_parity(
+    payload: Mapping[str, Any],
+    *,
+    require_v3_statistical_claims: bool = True,
+    max_alpha: float = DEFAULT_V3_ALPHA,
+) -> Tuple[bool, List[str], Dict[str, Any]]:
+    """Audit `NEG_09_PAIRED_STATISTICAL_POWER_AND_BASELINE_PARITY` independently from raw item outcomes."""
+    reasons: List[str] = []
+    details: Dict[str, Any] = {"benchmarks_checked": 0, "per_benchmark": {}}
+
+    raw_benches = payload.get("paired_benchmarks")
+    if raw_benches is None:
+        if require_v3_statistical_claims:
+            reasons.append("NEG_09_MISSING_PAIRED_BENCHMARKS")
+            return False, reasons, details
+        return True, reasons, details
+
+    if not isinstance(raw_benches, list) or len(raw_benches) == 0:
+        reasons.append("NEG_09_MISSING_PAIRED_BENCHMARKS")
+        return False, reasons, details
+
+    claimed_win_count = 0
+    for idx, rec in enumerate(raw_benches):
+        if not isinstance(rec, dict):
+            reasons.append("NEG_09_INVALID_PAIRED_BENCHMARK_RECORD")
+            continue
+        bid = str(rec.get("benchmark_id") or f"benchmark_{idx}")
+        claims_win = rec.get("claims_accuracy_win")
+        if not isinstance(claims_win, bool):
+            reasons.append("NEG_09_INVALID_CLAIMS_WIN_FLAG")
+            continue
+        if not claims_win:
+            details["per_benchmark"][bid] = {"claims_accuracy_win": False, "passed": True}
+            continue
+
+        claimed_win_count += 1
+        rec_reasons: List[str] = []
+
+        # 1. >= 3 preregistered seeds with exact executed-seed parity
+        pre_seeds = rec.get("preregistered_seeds")
+        exe_seeds = rec.get("executed_seeds")
+        seeds_ok = (
+            isinstance(pre_seeds, list)
+            and isinstance(exe_seeds, list)
+            and len(pre_seeds) >= MIN_PREREGISTERED_SEEDS
+            and all(_is_strict_int(s) for s in pre_seeds)
+            and all(_is_strict_int(s) for s in exe_seeds)
+            and len(set(pre_seeds)) == len(pre_seeds)
+            and len(set(exe_seeds)) == len(exe_seeds)
+            and set(pre_seeds) == set(exe_seeds)
+            and len(pre_seeds) == len(exe_seeds)
+        )
+        if not seeds_ok:
+            rec_reasons.append("NEG_09_INSUFFICIENT_OR_MISMATCHED_SEEDS")
+
+        # 2. Paired item-level outcomes across every executed seed
+        raw_out = rec.get("per_seed_paired_outcomes")
+        all_diffs: List[int] = []
+        n10 = 0
+        n01 = 0
+        n11 = 0
+        n00 = 0
+        outcomes_ok = isinstance(raw_out, dict) and seeds_ok
+        if outcomes_ok:
+            seed_keys = {str(s) for s in exe_seeds}
+            if set(raw_out.keys()) != seed_keys:
+                outcomes_ok = False
+            else:
+                for s in exe_seeds:
+                    entry = raw_out.get(str(s))
+                    if not isinstance(entry, dict):
+                        outcomes_ok = False
+                        break
+                    c_seq = entry.get("candidate_correct")
+                    b_seq = entry.get("baseline_correct")
+                    if (
+                        not isinstance(c_seq, list)
+                        or not isinstance(b_seq, list)
+                        or len(c_seq) == 0
+                        or len(c_seq) != len(b_seq)
+                    ):
+                        outcomes_ok = False
+                        break
+                    for c, b in zip(c_seq, b_seq):
+                        if not (_is_strict_int(c) and c in (0, 1) and _is_strict_int(b) and b in (0, 1)):
+                            outcomes_ok = False
+                            break
+                        all_diffs.append(c - b)
+                        if c == 1 and b == 0:
+                            n10 += 1
+                        elif c == 0 and b == 1:
+                            n01 += 1
+                        elif c == 1 and b == 1:
+                            n11 += 1
+                        else:
+                            n00 += 1
+                    if not outcomes_ok:
+                        break
+
+        if not outcomes_ok or len(all_diffs) < 2:
+            rec_reasons.append("NEG_09_INVALID_PAIRED_OUTCOMES")
+
+        # 3. Exact two-sided McNemar test re-derivation & statistical power
+        alpha_raw = rec.get("alpha", DEFAULT_V3_ALPHA)
+        alpha_ok = _is_finite_real(alpha_raw) and MIN_BCA_ALPHA <= float(alpha_raw) <= max_alpha
+        if not alpha_ok:
+            rec_reasons.append("NEG_09_INVALID_ALPHA")
+
+        p_recomputed: Optional[float] = None
+        delta_recomputed: Optional[float] = None
+        if outcomes_ok and len(all_diffs) >= 2 and alpha_ok:
+            delta_recomputed = float(sum(all_diffs)) / float(len(all_diffs))
+            p_recomputed = exact_mcnemar_two_sided_p(n10, n01)
+            ps = rec.get("paired_summary")
+            if not isinstance(ps, dict):
+                rec_reasons.append("NEG_09_MCNEMAR_POWER_OR_MISMATCH")
+            else:
+                rep_p = ps.get("mcnemar_p_two_sided")
+                rep_delta = ps.get("accuracy_delta")
+                rep_n_total = ps.get("n_items_total")
+                rep_n11 = ps.get("n11")
+                rep_n10 = ps.get("n10")
+                rep_n01 = ps.get("n01")
+                rep_n00 = ps.get("n00")
+                if (
+                    not _is_finite_real(rep_p)
+                    or not _is_finite_real(rep_delta)
+                    or not _is_strict_int(rep_n_total)
+                    or not _is_strict_int(rep_n11)
+                    or not _is_strict_int(rep_n10)
+                    or not _is_strict_int(rep_n01)
+                    or not _is_strict_int(rep_n00)
+                    or rep_n_total != len(all_diffs)
+                    or rep_n11 != n11
+                    or rep_n10 != n10
+                    or rep_n01 != n01
+                    or rep_n00 != n00
+                    or abs(float(rep_p) - p_recomputed) > 1e-9
+                    or abs(float(rep_delta) - delta_recomputed) > 1e-9
+                ):
+                    rec_reasons.append("NEG_09_MCNEMAR_POWER_OR_MISMATCH")
+                elif n10 <= n01 or delta_recomputed <= 0.0:
+                    rec_reasons.append("NEG_09_NO_POSITIVE_ACCURACY_WIN")
+                elif p_recomputed > float(alpha_raw):
+                    rec_reasons.append("NEG_09_MCNEMAR_POWER_OR_MISMATCH")
+
+        # 4. Deterministic BCa 95% CI re-derivation & strictly positive lower bound
+        bca_recomputed: Optional[Tuple[float, float]] = None
+        if outcomes_ok and len(all_diffs) >= 2 and alpha_ok:
+            bca = rec.get("bca_ci_95")
+            if not isinstance(bca, dict):
+                rec_reasons.append("NEG_09_BCA_CI_POWER_OR_MISMATCH")
+            else:
+                rep_lo = bca.get("low")
+                rep_hi = bca.get("high")
+                nb = bca.get("n_boot")
+                bs = bca.get("boot_seed")
+                if (
+                    not _is_finite_real(rep_lo)
+                    or not _is_finite_real(rep_hi)
+                    or not _is_strict_int(nb)
+                    or nb < MIN_BCA_BOOTSTRAP_SAMPLES
+                    or nb > MAX_BCA_BOOTSTRAP_SAMPLES
+                    or not _is_strict_int(bs)
+                    or bs < 0
+                ):
+                    rec_reasons.append("NEG_09_BCA_CI_POWER_OR_MISMATCH")
+                else:
+                    bca_recomputed = compute_bca_paired_accuracy_ci(
+                        all_diffs, n_boot=nb, alpha=float(alpha_raw), boot_seed=bs
+                    )
+                    if (
+                        abs(float(rep_lo) - bca_recomputed[0]) > 1e-6
+                        or abs(float(rep_hi) - bca_recomputed[1]) > 1e-6
+                        or bca_recomputed[0] <= 0.0
+                        or bca_recomputed[0] > bca_recomputed[1]
+                    ):
+                        rec_reasons.append("NEG_09_BCA_CI_POWER_OR_MISMATCH")
+
+        # 5. Active-gate non-vacuity (`min_diff > 0` across all seeds; `per_seed_min_diff` mandatory, `B06-F07`)
+        ag = rec.get("active_gate_check")
+        gate_ok = False
+        if isinstance(ag, dict):
+            md = ag.get("min_diff")
+            ps_md = ag.get("per_seed_min_diff")
+            if (
+                _is_finite_real(md)
+                and float(md) > 0.0
+                and isinstance(ps_md, dict)
+                and seeds_ok
+                and set(ps_md.keys()) == {str(s) for s in exe_seeds}
+            ):
+                vals = [ps_md[str(s)] for s in exe_seeds]
+                if all(_is_finite_real(v) and float(v) > 0.0 for v in vals):
+                    if abs(min(float(v) for v in vals) - float(md)) <= 1e-12:
+                        gate_ok = True
+        if not gate_ok:
+            rec_reasons.append("NEG_09_VACUOUS_ACTIVE_GATE")
+
+        # 6. Matched total byte/FLOP accounting under the same protocol
+        ra = rec.get("resource_accounting")
+        res_ok = False
+        byte_ratio: Optional[float] = None
+        flop_ratio: Optional[float] = None
+        if isinstance(ra, dict):
+            pid = ra.get("protocol_id")
+            if (
+                isinstance(pid, str)
+                and len(pid.strip()) > 0
+                and pid != ABSTAIN_TOKEN
+                and ra.get("matched_protocol") is True
+            ):
+                c_ok, c_bytes, c_flops = _validate_resource_side(ra.get("candidate"), pid)
+                b_ok, b_bytes, b_flops = _validate_resource_side(ra.get("baseline"), pid)
+                if c_ok and b_ok and c_bytes is not None and b_bytes is not None and c_flops is not None and b_flops is not None:
+                    byte_ratio = float(c_bytes) / float(b_bytes)
+                    flop_ratio = float(c_flops) / float(b_flops)
+                    ratios_ok = True
+                    if "max_byte_ratio" in ra and ra["max_byte_ratio"] is not None:
+                        mbr = ra["max_byte_ratio"]
+                        if not _is_finite_real(mbr) or float(mbr) <= 0.0 or byte_ratio > float(mbr):
+                            ratios_ok = False
+                    if "max_flop_ratio" in ra and ra["max_flop_ratio"] is not None:
+                        mfr = ra["max_flop_ratio"]
+                        if not _is_finite_real(mfr) or float(mfr) <= 0.0 or flop_ratio > float(mfr):
+                            ratios_ok = False
+                    res_ok = ratios_ok
+        if not res_ok:
+            rec_reasons.append("NEG_09_UNMATCHED_BYTE_FLOP_ACCOUNTING")
+
+        details["per_benchmark"][bid] = {
+            "claims_accuracy_win": True,
+            "passed": len(rec_reasons) == 0,
+            "reason_codes": rec_reasons,
+            "n_items": len(all_diffs),
+            "n10": n10,
+            "n01": n01,
+            "recomputed_accuracy_delta": delta_recomputed,
+            "recomputed_mcnemar_p_two_sided": p_recomputed,
+            "recomputed_bca_ci_95": list(bca_recomputed) if bca_recomputed is not None else None,
+            "candidate_to_baseline_byte_ratio": byte_ratio,
+            "candidate_to_baseline_flop_ratio": flop_ratio,
+        }
+        for rc in rec_reasons:
+            if rc not in reasons:
+                reasons.append(rc)
+
+    details["benchmarks_checked"] = len(raw_benches)
+    details["claimed_wins_checked"] = claimed_win_count
+    if require_v3_statistical_claims and claimed_win_count == 0 and not reasons:
+        reasons.append("NEG_09_NO_CLAIMED_ACCURACY_WIN_EVIDENCE")
+
+    if reasons and "NEG_09_PAIRED_STATISTICAL_POWER_AND_BASELINE_PARITY" not in reasons:
+        reasons.insert(0, "NEG_09_PAIRED_STATISTICAL_POWER_AND_BASELINE_PARITY")
+    return len(reasons) == 0, reasons, details
+
+
+def _contains_dev_checksum_only(obj: Any, *, depth: int = 0) -> bool:
+    """Recursively scan receipt structures for any `DEV_CHECKSUM_ONLY` marker (case-insensitive)."""
+    if depth > 64:
+        return True
+    if isinstance(obj, str):
+        return "DEV_CHECKSUM_ONLY" in obj.upper()
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            if isinstance(k, str) and "DEV_CHECKSUM_ONLY" in k.upper():
+                return True
+            if _contains_dev_checksum_only(v, depth=depth + 1):
+                return True
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            if _contains_dev_checksum_only(item, depth=depth + 1):
+                return True
+    return False
+
+
+def audit_neg10_external_anchor_and_tree_binding(
+    envelope: Mapping[str, Any],
+    payload: Mapping[str, Any],
+    *,
+    external_anchor: Optional[ExternalMonotonicAnchor] = None,
+    expected_anchor_public_key_hex: Optional[str] = None,
+    expected_external_checkpoint: Optional[SignedAnchorCheckpoint | Mapping[str, Any]] = None,
+    expected_store_key: Optional[str] = None,
+    expected_engine_source_tree_sha256: Optional[str] = None,
+    allow_non_publishable_dev: bool = False,
+) -> Tuple[bool, List[str], Dict[str, Any]]:
+    """Audit `NEG_10_EXTERNAL_MONOTONIC_ANCHOR_AND_V3_TREE_BINDING`.
+
+    Checks all three mandatory v3.0 bindings:
+      10a. External monotonic witness anti-rollback verification (Wall F3) against BOTH
+           embedded witness checkpoint AND any live out-of-band external anchor / latest checkpoint.
+      10b. Live `engine_source_tree_sha256` equality against `compute_engine_source_tree_sha256()`.
+      10c. Prohibition of `DEV_CHECKSUM_ONLY` unless explicit non-publishable dev flags are set.
+    """
+    reasons: List[str] = []
+
+    # --- 10a: External monotonic anti-rollback witness ---
+    resolved_anchor_pk: Optional[str] = expected_anchor_public_key_hex
+    if external_anchor is not None:
+        if resolved_anchor_pk is not None and not hmac.compare_digest(
+            resolved_anchor_pk.lower(), external_anchor.public_key_hex.lower()
+        ):
+            reasons.append("NEG_10_EXTERNAL_ANCHOR_KEY_CONFLICT")
+        resolved_anchor_pk = external_anchor.public_key_hex
+
+    # Wall-F3 witness MUST live inside the cryptographically signed `payload` — never trust an unsigned outer envelope fallback (`W01-A06-F03`)!
+    raw_witness = payload.get("external_anchor_witness")
+    env_witness = envelope.get("external_anchor_witness")
+    if env_witness is not None and raw_witness != env_witness:
+        reasons.append("NEG_10_EXTERNAL_ANCHOR_WITNESS_ENVELOPE_CONFLICT")
+
+    anchor_verdict_info: Dict[str, Any] = {"verdict": "REJECT_INVALID_WITNESS", "reason_code": "NOT_EVALUATED"}
+    expected_cp_verdict_info: Optional[Dict[str, Any]] = None
+    live_anchor_verdict_info: Optional[Dict[str, Any]] = None
+
+    if not isinstance(raw_witness, dict):
+        reasons.append("NEG_10_MISSING_EXTERNAL_ANCHOR_WITNESS")
+    elif not _is_hex64(resolved_anchor_pk):
+        reasons.append("NEG_10_MISSING_EXTERNAL_ANCHOR_PUBLIC_KEY")
+    else:
+        store_key = raw_witness.get("store_key")
+        loc_ep = raw_witness.get("local_epoch")
+        loc_tip = raw_witness.get("local_tip_digest")
+        cp = raw_witness.get("checkpoint")
+        loc_intact = raw_witness.get("local_integrity_ok", True)
+
+        if not isinstance(store_key, str) or not store_key.strip():
+            reasons.append("NEG_10_EXTERNAL_ANCHOR_INVALID")
+        elif expected_store_key is not None and store_key != expected_store_key:
+            reasons.append("NEG_10_EXTERNAL_ANCHOR_STORE_KEY_MISMATCH")
+        elif not _is_strict_int(loc_ep) or loc_ep < 0 or not _is_hex64(loc_tip):
+            reasons.append("NEG_10_EXTERNAL_ANCHOR_INVALID")
+        else:
+            # Cross-check payload ledger_tip_digest if declared
+            if "ledger_tip_digest" in payload and payload["ledger_tip_digest"] is not None:
+                lt = payload["ledger_tip_digest"]
+                if not _is_hex64(lt) or not hmac.compare_digest(str(lt).lower(), str(loc_tip).lower()):
+                    reasons.append("NEG_10_EXTERNAL_ANCHOR_ROLLBACK")
+
+            anchor_verdict_info = verify_local_against_external_witness(
+                local_epoch=loc_ep,
+                local_tip_digest=str(loc_tip).lower(),
+                checkpoint=cp,
+                expected_public_key_hex=str(resolved_anchor_pk).lower(),
+                expected_store_key=expected_store_key or store_key,
+                local_integrity_ok=bool(loc_intact) if isinstance(loc_intact, bool) else False,
+            )
+            if anchor_verdict_info["verdict"] == "REJECT_ROLLBACK":
+                reasons.append("NEG_10_EXTERNAL_ANCHOR_ROLLBACK")
+            elif anchor_verdict_info["verdict"] != "ACCEPT":
+                reasons.append("NEG_10_EXTERNAL_ANCHOR_INVALID")
+
+            # Compare independently against BOTH expected_external_checkpoint AND live external_anchor (`B06-F02`)
+            if expected_external_checkpoint is not None:
+                expected_cp_verdict_info = verify_local_against_external_witness(
+                    local_epoch=loc_ep,
+                    local_tip_digest=str(loc_tip).lower(),
+                    checkpoint=expected_external_checkpoint,
+                    expected_public_key_hex=str(resolved_anchor_pk).lower(),
+                    expected_store_key=expected_store_key or store_key,
+                    local_integrity_ok=bool(loc_intact) if isinstance(loc_intact, bool) else False,
+                )
+                live_anchor_verdict_info = expected_cp_verdict_info
+                if expected_cp_verdict_info["verdict"] == "REJECT_ROLLBACK":
+                    if "NEG_10_EXTERNAL_ANCHOR_ROLLBACK" not in reasons:
+                        reasons.append("NEG_10_EXTERNAL_ANCHOR_ROLLBACK")
+                elif expected_cp_verdict_info["verdict"] != "ACCEPT":
+                    if "NEG_10_EXTERNAL_ANCHOR_INVALID" not in reasons:
+                        reasons.append("NEG_10_EXTERNAL_ANCHOR_INVALID")
+
+            if external_anchor is not None:
+                live_latest = external_anchor.latest_checkpoint(expected_store_key or store_key)
+                if live_latest is None:
+                    if "NEG_10_EXTERNAL_ANCHOR_NOT_PUBLISHED" not in reasons:
+                        reasons.append("NEG_10_EXTERNAL_ANCHOR_NOT_PUBLISHED")
+                else:
+                    live_latest_verdict_info = verify_local_against_external_witness(
+                        local_epoch=loc_ep,
+                        local_tip_digest=str(loc_tip).lower(),
+                        checkpoint=live_latest,
+                        expected_public_key_hex=str(resolved_anchor_pk).lower(),
+                        expected_store_key=expected_store_key or store_key,
+                        local_integrity_ok=bool(loc_intact) if isinstance(loc_intact, bool) else False,
+                    )
+                    live_anchor_verdict_info = live_latest_verdict_info
+                    if live_latest_verdict_info["verdict"] == "REJECT_ROLLBACK":
+                        if "NEG_10_EXTERNAL_ANCHOR_ROLLBACK" not in reasons:
+                            reasons.append("NEG_10_EXTERNAL_ANCHOR_ROLLBACK")
+                    elif live_latest_verdict_info["verdict"] != "ACCEPT":
+                        if "NEG_10_EXTERNAL_ANCHOR_INVALID" not in reasons:
+                            reasons.append("NEG_10_EXTERNAL_ANCHOR_INVALID")
+
+    # --- 10b: Live engine_source_tree_sha256 binding ---
+    live_tree_sha = (
+        expected_engine_source_tree_sha256
+        if expected_engine_source_tree_sha256 is not None
+        else compute_engine_source_tree_sha256()
+    )
+    env_anchors = payload.get("environment_anchors")
+    is_bench_schema = _get_benchmark_envelope_schema(dict(envelope) if isinstance(envelope, Mapping) else envelope) is not None
+    if isinstance(env_anchors, dict):
+        claimed_tree_sha = env_anchors.get("engine_source_tree_sha256")
+        claimed_kernel_sha = env_anchors.get("kernel_source_sha256")
+        top_tree_sha = payload.get("engine_source_tree_sha256")
+        top_tree_consistent = (top_tree_sha is None) or (
+            _is_hex64(top_tree_sha)
+            and _is_hex64(claimed_tree_sha)
+            and hmac.compare_digest(str(top_tree_sha).lower(), str(claimed_tree_sha).lower())
+        )
+    elif env_anchors is None and is_bench_schema:
+        claimed_tree_sha = payload.get("engine_source_tree_sha256")
+        claimed_kernel_sha = None
+        top_tree_consistent = True
+    else:
+        claimed_tree_sha = None
+        claimed_kernel_sha = None
+        top_tree_consistent = False
+    tree_match = (
+        top_tree_consistent
+        and _is_hex64(live_tree_sha)
+        and _is_hex64(claimed_tree_sha)
+        and hmac.compare_digest(str(claimed_tree_sha).lower(), str(live_tree_sha).lower())
+        and (
+            claimed_kernel_sha is None
+            or (_is_hex64(claimed_kernel_sha) and hmac.compare_digest(str(claimed_kernel_sha).lower(), str(live_tree_sha).lower()))
+        )
+    )
+    if not tree_match:
+        reasons.append("NEG_10_ENGINE_SOURCE_TREE_SHA_MISMATCH")
+
+    # --- 10c: DEV_CHECKSUM_ONLY & any DEV signing mode prohibition unless explicit non-publishable dev watermark (`B06-F03`) ---
+    candidate_dev_modes = (
+        envelope.get("signing_mode"),
+        envelope.get("signing_key_mode"),
+        payload.get("signing_mode"),
+        payload.get("signing_key_mode"),
+        env_anchors.get("signing_key_mode") if isinstance(env_anchors, dict) else None,
+        env_anchors.get("signing_mode") if isinstance(env_anchors, dict) else None,
+    )
+    dev_signing_mode_found = any(
+        isinstance(m, str) and "DEV" in m.strip().upper()
+        for m in candidate_dev_modes
+    )
+    dev_checksum_found = _contains_dev_checksum_only(envelope)
+    explicit_non_pub_watermark = (
+        envelope.get("non_publishable_dev") is True and payload.get("non_publishable_dev") is True
+    )
+    if dev_checksum_found and not (allow_non_publishable_dev and explicit_non_pub_watermark):
+        reasons.append("NEG_10_DEV_CHECKSUM_ONLY_FORBIDDEN")
+    if dev_signing_mode_found and not (allow_non_publishable_dev and explicit_non_pub_watermark):
+        if "NEG_10_DEV_SIGNING_MODE_FORBIDDEN" not in reasons:
+            reasons.append("NEG_10_DEV_SIGNING_MODE_FORBIDDEN")
+
+    if reasons and "NEG_10_EXTERNAL_MONOTONIC_ANCHOR_AND_V3_TREE_BINDING" not in reasons:
+        reasons.insert(0, "NEG_10_EXTERNAL_MONOTONIC_ANCHOR_AND_V3_TREE_BINDING")
+
+    details: Dict[str, Any] = {
+        "embedded_anchor_verdict": anchor_verdict_info,
+        "expected_checkpoint_verdict": expected_cp_verdict_info,
+        "live_anchor_verdict": live_anchor_verdict_info,
+        "live_engine_source_tree_sha256": live_tree_sha,
+        "claimed_engine_source_tree_sha256": claimed_tree_sha,
+        "engine_source_tree_match": tree_match,
+        "dev_checksum_only_detected": dev_checksum_found,
+        "dev_signing_mode_detected": dev_signing_mode_found,
+        "non_publishable_dev_authorized": bool(allow_non_publishable_dev and explicit_non_pub_watermark),
+    }
+    return len(reasons) == 0, reasons, details
+
+
+def audit_v3_receipt_envelope(
+    envelope: Any,
+    expected_manifest_sha: Optional[str] = None,
+    *,
+    manifest_path: Optional[Path | str] = None,
+    root_credential: Optional[RootCredential] = None,
+    expected_public_key_hex: Optional[str] = None,
+    external_anchor: Optional[ExternalMonotonicAnchor] = None,
+    expected_anchor_public_key_hex: Optional[str] = None,
+    expected_external_checkpoint: Optional[SignedAnchorCheckpoint | Mapping[str, Any]] = None,
+    expected_store_key: Optional[str] = None,
+    expected_engine_source_tree_sha256: Optional[str] = None,
+    require_live_gpu_anchors: bool = False,
+    expected_script_sha: Optional[str] = None,
+    require_complete_stages: bool = True,
+    require_kill_bars_passed: bool = True,
+    require_v3_statistical_claims: bool = True,
+    allow_embedded_manifest: bool = False,
+    require_signature: bool = True,
+    allow_non_publishable_dev: bool = False,
+) -> Dict[str, Any]:
+    """Master Jubilee AI v3.0 Fail-Closed Receipt Auditor enforcing ALL TEN gates (`NEG_01..NEG_10`)."""
+    live_tree_sha = (
+        expected_engine_source_tree_sha256
+        if expected_engine_source_tree_sha256 is not None
+        else compute_engine_source_tree_sha256()
+    )
+
+    base_res = audit_signed_receipt_envelope(
+        envelope,
+        expected_manifest_sha=expected_manifest_sha,
+        manifest_path=manifest_path,
+        root_credential=root_credential,
+        expected_public_key_hex=expected_public_key_hex,
+        require_live_gpu_anchors=require_live_gpu_anchors,
+        expected_kernel_sha=live_tree_sha,
+        expected_script_sha=expected_script_sha,
+        require_complete_stages=require_complete_stages,
+        require_kill_bars_passed=require_kill_bars_passed,
+        allow_embedded_manifest=allow_embedded_manifest,
+        require_signature=require_signature,
+        allow_dev_signing_mode=allow_non_publishable_dev,
+    )
+
+    checks: Dict[str, bool] = dict(base_res["checks"])
+    reasons: List[str] = list(base_res["reason_codes"])
+
+    if not isinstance(envelope, dict) or not isinstance(envelope.get("payload"), dict):
+        checks["NEG_09_paired_statistical_power_and_baseline_parity"] = False
+        checks["NEG_10_external_monotonic_anchor_and_v3_tree_binding"] = False
+        return {
+            "verdict": "REJECT_ABSTAIN",
+            "publishable": False,
+            "reason_codes": reasons,
+            "checks": checks,
+            "neg09_details": {},
+            "neg10_details": {},
+            "base_v22_audit": base_res,
+        }
+
+    # Ensure canonical JSON finiteness before v3 checks
+    try:
+        sanitize_for_json(envelope)
+    except (ValueError, TypeError, RecursionError):
+        checks["NEG_09_paired_statistical_power_and_baseline_parity"] = False
+        checks["NEG_10_external_monotonic_anchor_and_v3_tree_binding"] = False
+        if "NEG_00_NON_CANONICAL_OR_NONFINITE_ENVELOPE" not in reasons:
+            reasons.append("NEG_00_NON_CANONICAL_OR_NONFINITE_ENVELOPE")
+        return {
+            "verdict": "REJECT_ABSTAIN",
+            "publishable": False,
+            "reason_codes": reasons,
+            "checks": checks,
+            "neg09_details": {},
+            "neg10_details": {},
+            "base_v22_audit": base_res,
+        }
+
+    payload = envelope["payload"]
+
+    neg09_ok, neg09_reasons, neg09_details = audit_neg09_paired_stats_and_parity(
+        payload,
+        require_v3_statistical_claims=require_v3_statistical_claims,
+    )
+    checks["NEG_09_paired_statistical_power_and_baseline_parity"] = neg09_ok
+    for rc in neg09_reasons:
+        if rc not in reasons:
+            reasons.append(rc)
+
+    neg10_ok, neg10_reasons, neg10_details = audit_neg10_external_anchor_and_tree_binding(
+        envelope,
+        payload,
+        external_anchor=external_anchor,
+        expected_anchor_public_key_hex=expected_anchor_public_key_hex,
+        expected_external_checkpoint=expected_external_checkpoint,
+        expected_store_key=expected_store_key,
+        expected_engine_source_tree_sha256=live_tree_sha,
+        allow_non_publishable_dev=allow_non_publishable_dev,
+    )
+    checks["NEG_10_external_monotonic_anchor_and_v3_tree_binding"] = neg10_ok
+    for rc in neg10_reasons:
+        if rc not in reasons:
+            reasons.append(rc)
+
+    verdict = "ACCEPT" if len(reasons) == 0 else "REJECT_ABSTAIN"
+    is_dev_marked = bool(
+        neg10_details.get("dev_checksum_only_detected")
+        or neg10_details.get("dev_signing_mode_detected")
+        or envelope.get("non_publishable_dev") is True
+        or payload.get("non_publishable_dev") is True
+    )
+    publishable = verdict == "ACCEPT" and not is_dev_marked
+
+    return {
+        "verdict": verdict,
+        "publishable": publishable,
+        "reason_codes": reasons,
+        "checks": checks,
+        "neg09_details": neg09_details,
+        "neg10_details": neg10_details,
+        "base_v22_audit": base_res,
+    }
+
+
+__all__ = [
+    "DEFAULT_V3_ALPHA",
+    "MIN_BCA_BOOTSTRAP_SAMPLES",
+    "MIN_PREREGISTERED_SEEDS",
+    "audit_neg09_paired_stats_and_parity",
+    "audit_neg10_external_anchor_and_tree_binding",
+    "audit_v3_receipt_envelope",
+    "build_paired_benchmark_record",
+    "compute_bca_paired_accuracy_ci",
+    "exact_mcnemar_two_sided_p",
+]

@@ -1,0 +1,130 @@
+{
+  "schema": "jubilee_v70_stage8_signed_envelope_v1",
+  "version": "7.0.0",
+  "signing_mode": "ENV_PROVIDED",
+  "canonical_payload_sha256": "d5f3dfd84e5c630440fbe780facc72ecf6da00cfad8487ea2e993960d64114da",
+  "ed25519_public_key_hex": "43e7faf65f77050d70ea22a51c57b8eb2dc32034cd16cc14c3bf2a0f78a37a61",
+  "ed25519_signature_hex": "e2273a4a043cdab8d8eaf15fcefdfc87f09e91f67bd0c0dd3e3a033324f3a7955092aac3d9bcf47118b3195d0ba2d8b5437ef7cf5514d71b1b3e868207f1a908",
+  "payload": {
+    "schema": "jubilee_v70_stage8_payload_v1",
+    "version": "7.0.0",
+    "epistemic_tag": "EMPIRICAL_ON_SILICON_A100",
+    "hardware": {
+      "python": "3.12.3",
+      "numpy": "2.5.3",
+      "gpu_name": "NVIDIA A100-SXM4-40GB",
+      "cuda": "13.0",
+      "torch": "2.14.1+cu130"
+    },
+    "peak_vram_gb": 14.299,
+    "engine_source_tree_sha256": "a3ffcd437566931ccca14f481fd2308232b2a29acca028c2819600eb134d5754",
+    "manifest_sha256": "04b2eaccf9a9252498a161648e9b9345e64fa32acab09ffe09f5ae51330f10f1",
+    "all_stages_passed": true,
+    "total_elapsed_seconds": 21.868,
+    "stages": {
+      "stage8a_wall1_revocable_deep_columns": {
+        "stage": "stage8a_wall1_revocable_deep_columns",
+        "status": "PASS",
+        "source": "live_qwen2_5_7b_pca2_ring_manifold",
+        "hidden_dim": 3584,
+        "depth1_affine_ceiling_acc_pct": 58.33,
+        "depth2_micro_column_acc_pct": 100.0,
+        "separation_gain_pp": 41.67,
+        "hot_eq_cold_max_diff": 0.0,
+        "delsha_exact": true,
+        "perm_invariance_diffs": 0,
+        "sticky_cstar_blocked": true,
+        "noncomm_backprop_control_drift": 0.083607,
+        "elapsed_seconds": 2.056
+      },
+      "stage8b_wall2_grassmann_and_multilora": {
+        "stage": "stage8b_wall2_grassmann_and_multilora",
+        "status": "PASS",
+        "source": "live_qwen2_5_0_5b_grassmann_and_qwen7b_klora",
+        "tenants_n": 320,
+        "proj_dim_p": 10,
+        "rank_r": 2,
+        "isolated_tenant_mean_acc_pct": 68.07,
+        "grassmann_clean_acc_pct": 95.36,
+        "grassmann_private_dp_acc_pct": 90.84,
+        "gain_clean_pp": 27.29,
+        "gain_private_dp_pp": 22.77,
+        "delsha_mismatches": 0,
+        "dp_mia_auroc": 0.5436,
+        "klora_count_k": 12,
+        "klora_unguarded_mean_cos": 0.7423,
+        "loewdin_perm_equiv_max_err": 0.0,
+        "loewdin_gram_identity_err": 1.8005176143087113e-15,
+        "elapsed_seconds": 0.342
+      },
+      "stage8c_wall3_adhoc_mquake_ripple": {
+        "stage": "stage8c_wall3_adhoc_mquake_ripple",
+        "status": "PASS",
+        "source": "live_qwen2_5_7b_mquake_k10000",
+        "enrolled_skills_k": 10000,
+        "mquake_chains_n": 32,
+        "query_decomp_acc_pct": 75.0,
+        "unseen_3hop_ripple_acc_pct": 100.0,
+        "hop1_excision_snapback_acc_pct": 100.0,
+        "mitm_exact_matches": "32/32",
+        "max_ephemeral_chi": 3,
+        "b16_vs_b1_bit_diffs": 0,
+        "live_digest_hot_eq_cold": true,
+        "elapsed_seconds": 0.742
+      },
+      "stage8d_wall4_active_overlap_disambiguation": {
+        "stage": "stage8d_wall4_active_overlap_disambiguation",
+        "status": "PASS",
+        "source": "live_qwen2_5_7b_k10000_overlapping_tax",
+        "enrolled_skills_k": 10000,
+        "overlap_cluster_m": 13,
+        "ceil_log2_m": 4,
+        "passive_top1_acc_pct": 7.69,
+        "passive_collapsed_anchor_idx": 4,
+        "active_noiseless_acc_pct": 100.0,
+        "active_noisy_wald_acc_pct": 96.92,
+        "mean_noiseless_probes_incl_cert": 4.77,
+        "ood_false_admissions": "0/200",
+        "prefix_safety_veto_blocked": true,
+        "hot_eq_cold_excision": true,
+        "elapsed_seconds": 0.162
+      },
+      "stage8e_wall5_mdl_ville_autonomous_birth": {
+        "stage": "stage8e_wall5_mdl_ville_autonomous_birth",
+        "status": "PASS",
+        "noise_episodes": 5000,
+        "noise_false_birth_rate_pct": 0.0,
+        "naive_clustering_junk_rate_pct": 100.0,
+        "novel_skills_discovered": "8/8",
+        "novel_discovery_rate_pct": 100.0,
+        "mean_discovery_delay_episodes": 10.88,
+        "selective_excision_attack_blocked": true,
+        "provenance_unbirth_hot_eq_cold": true,
+        "blocked_prefix_scan_exact": true,
+        "elapsed_seconds": 0.027
+      },
+      "stage8f_wall6_day30_counterfactual_blame": {
+        "stage": "stage8f_wall6_day30_counterfactual_blame",
+        "status": "PASS",
+        "total_skills_h": 200,
+        "planted_day1_faults": [
+          "skill_004",
+          "skill_015"
+        ],
+        "localized_roots": [
+          "skill_004",
+          "skill_015"
+        ],
+        "exact_root_localization": true,
+        "hwang_rollouts_used": 18,
+        "hwang_rollout_budget": 18,
+        "d_serve_unmutated_during_diagnosis": true,
+        "quarantined_descendants_count": 32,
+        "surviving_erroneous_descendants": 0,
+        "non_descendants_bit_identical": "168/168",
+        "unlogged_confounder_caught_by_cold_audit": true,
+        "elapsed_seconds": 0.016
+      }
+    }
+  }
+}

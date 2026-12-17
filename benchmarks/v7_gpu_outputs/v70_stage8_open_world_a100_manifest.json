@@ -1,0 +1,17 @@
+{
+  "schema": "jubilee_v70_stage8_manifest_v1",
+  "version": "7.0.0",
+  "expected_stages": [
+    "stage8a_wall1_revocable_deep_columns",
+    "stage8b_wall2_grassmann_and_multilora",
+    "stage8c_wall3_adhoc_mquake_ripple",
+    "stage8d_wall4_active_overlap_disambiguation",
+    "stage8e_wall5_mdl_ville_autonomous_birth",
+    "stage8f_wall6_day30_counterfactual_blame"
+  ],
+  "models": {
+    "primary_7b": "Qwen/Qwen2.5-7B-Instruct",
+    "secondary_05b": "Qwen/Qwen2.5-0.5B"
+  },
+  "engine_source_tree_sha256": "a3ffcd437566931ccca14f481fd2308232b2a29acca028c2819600eb134d5754"
+}

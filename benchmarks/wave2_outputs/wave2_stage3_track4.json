@@ -1,12 +1,12 @@
 {
   "K_L1_64kib_live_15task": {
-    "acc_drop_pp": -0.348,
-    "compressed_15task_acc_pct": 77.905,
+    "acc_drop_pp": 0.948,
+    "compressed_15task_acc_pct": 76.852,
     "del_sha_mismatches": 0,
     "max_compressed_kib": 55.87,
     "mean_compressed_kib": 50.62,
     "mean_raw_kib": 253.09,
-    "passed": true,
+    "passed": false,
     "per_task_bytes": {
       "agnews": {
         "compressed_kib": 50.62,
@@ -84,16 +84,16 @@
         "raw_kib": 260.1
       }
     },
-    "raw_15task_acc_pct": 77.557
+    "raw_15task_acc_pct": 77.8
   },
   "K_L2_10k_live_bge_pq_index": {
     "cstar_false_admissions": 0,
     "del_500_sha_mismatches": 0,
     "k_skills": 10000,
-    "median_lookup_ms": 3.6517,
-    "passed": false,
-    "recall_at_1": 0.965,
-    "shortlist_recall": 0.965,
+    "median_lookup_ms": 0.6671,
+    "passed": true,
+    "recall_at_1": 1.0,
+    "shortlist_recall": 1.0,
     "synthetic_gaussian_manifold_benchmark": true
   },
   "K_L3_100cycle_live_layer20_sleep": {
@@ -102,12 +102,12 @@
     "gdpr_pinned_hot_ne_cold": 0,
     "gdpr_unauthorized_blocked": 1,
     "max_retention_drift_pp": 0.0,
-    "passed": true,
-    "shrink_transfer_abs_mse_gain_over_p": 0.043266,
-    "shrink_transfer_mse_gain_over_p": 4.5536,
+    "passed": false,
+    "shrink_transfer_abs_mse_gain_over_p": 0.00785,
+    "shrink_transfer_mse_gain_over_p": 0.1748,
     "synthetic_24d_linear_target": true
   },
   "all_kill_bars_passed": false,
   "epistemic_tag": "EMPIRICAL_ON_SILICON",
-  "wall_clock_sec": 157.67
+  "wall_clock_sec": 113.68
 }

@@ -1,0 +1,17 @@
+{
+  "schema": "jubilee_v60_stage7_manifest_v1",
+  "version": "6.0.0",
+  "expected_stages": [
+    "stage7a_wall1_conjugate_robe_and_quorum",
+    "stage7b_wall2_authority_override",
+    "stage7c_wall3_stigmergic_multihop",
+    "stage7d_wall4_compact_ood_and_anti_sponge",
+    "stage7e_wall5_reversible_dp_and_hiding_witness",
+    "stage7f_wall6_delayed_cbf_ville_and_sleep"
+  ],
+  "models": {
+    "primary_7b": "Qwen/Qwen2.5-7B-Instruct",
+    "secondary_05b": "Qwen/Qwen2.5-0.5B"
+  },
+  "engine_source_tree_sha256": "874f2cf0bc3459ba06ae110c5bb07999821164d681f9a7dbb2108cdcd3b8dd0f"
+}

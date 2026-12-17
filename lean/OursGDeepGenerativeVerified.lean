@@ -1352,9 +1352,131 @@ theorem p4_bound_monotone_in_cap (scale cap1 cap2 xNorm numPlastic : Nat)
       (Nat.mul_le_mul (Nat.add_le_add_left hCap scale) ih)
       (Nat.mul_le_mul_right xNorm hCap)
 
+/-! ## Part V-B: Jubilee v2.1 Constructive Repairs (`VF-0155`, `VF-0158`, `VF-0159`) -/
+
+/-- Exact integer round-to-nearest-even division `num / den` (`den > 0`, `VF-0155`):
+    strictly rounds up if `2 * rem > den`, down if `2 * rem < den`, and to even quotient on tie. -/
+def exactRneDivNat (num den : Nat) : Nat :=
+  if den = 0 then 0
+  else
+    let q := num / den
+    let r := num % den
+    if 2 * r > den then q + 1
+    else if 2 * r < den then q
+    else if q % 2 = 1 then q + 1 else q
+
+theorem exactRneDivNat_zero (den : Nat) : exactRneDivNat 0 den = 0 := by
+  unfold exactRneDivNat
+  by_cases h0 : den = 0
+  · simp [h0]
+  · have hpos : 0 < den := Nat.pos_of_ne_zero h0
+    simp [h0, hpos]
+
+/-- V2.1 (`VF-0159`): Induction linking actual per-layer Lipschitz stack drift `drift k` to
+    `p4ResidualPerturbationBound scale capNum xNorm k`. -/
+theorem p4_stack_lipschitz_drift_bound
+    (scale capNum xNorm : Nat) (drift : Nat → Nat)
+    (hZero : drift 0 = 0)
+    (hStep : ∀ k, drift (k + 1) ≤ (scale + capNum) * drift k + capNum * xNorm) :
+    ∀ k, drift k ≤ p4ResidualPerturbationBound scale capNum xNorm k := by
+  intro k
+  induction k with
+  | zero =>
+      rw [hZero]
+      exact Nat.le_refl 0
+  | succ m ih =>
+      simp only [p4ResidualPerturbationBound]
+      exact Nat.le_trans (hStep m)
+        (Nat.add_le_add_right (Nat.mul_le_mul_left (scale + capNum) ih) (capNum * xNorm))
+
+/-- V2.1 (`VF-0158`): Clean-prefix ForkKV replay from empty initial state `initKV`:
+    if every turn in `cleanPrefix` routes identically on `hotBank` and `coldBank` (so the
+    retained prefix state equals cold execution from `initKV`), then replaying `suffix` on
+    `coldBank` from the retained prefix produces the exact same final KV state as cold
+    execution of `cleanPrefix ++ suffix` from `initKV`. -/
+theorem fork_kv_clean_prefix_replay_from_empty {KV Turn : Type}
+    (stepHot stepCold : KV → Turn → KV)
+    (initKV : KV) (cleanPrefix suffix : List Turn)
+    (hClean : ∀ kv t, t ∈ cleanPrefix → stepHot kv t = stepCold kv t) :
+    suffix.foldl stepCold (cleanPrefix.foldl stepHot initKV) =
+      (cleanPrefix ++ suffix).foldl stepCold initKV := by
+  have hPre : ∀ (xs : List Turn) (kv : KV),
+      (∀ s t, t ∈ xs → stepHot s t = stepCold s t) →
+      xs.foldl stepHot kv = xs.foldl stepCold kv := by
+    intro xs
+    induction xs with
+    | nil => intro kv _; rfl
+    | cons x rest ih =>
+        intro kv hx
+        simp only [List.foldl_cons]
+        rw [hx kv x (List.mem_cons_self ..)]
+        exact ih (stepCold kv x) (fun s t ht => hx s t (List.mem_cons_of_mem x ht))
+  rw [List.foldl_append, hPre cleanPrefix initKV hClean]
+
+/-- V2.2 (`W07-A49-R2-F05`): Signed integer single-round-to-nearest-even right shift by `qBits`
+    (mirroring runtime `_int_to_f32_single_rne` / exact integer decode). -/
+def exactRneIntShift (z : Int) (qBits : Nat) : Int :=
+  let den := (2 : Nat) ^ qBits
+  if 0 ≤ z then
+    Int.ofNat (exactRneDivNat z.natAbs den)
+  else
+    -Int.ofNat (exactRneDivNat z.natAbs den)
+
+theorem exactRneIntShift_zero (qBits : Nat) : exactRneIntShift 0 qBits = 0 := by
+  unfold exactRneIntShift
+  simp [exactRneDivNat_zero]
+
+theorem exactRneIntShift_neg (z : Int) (qBits : Nat) :
+    exactRneIntShift (-z) qBits = -exactRneIntShift z qBits := by
+  by_cases hz : z = 0
+  · subst hz
+    simp [exactRneIntShift, exactRneDivNat_zero]
+  · by_cases hpos : 0 < z
+    · have h1 : 0 ≤ z := by omega
+      have h2 : ¬ (0 ≤ -z) := by omega
+      simp only [exactRneIntShift, h1, h2, ↓reduceIte, Int.natAbs_neg]
+    · have h1 : ¬ (0 ≤ z) := by omega
+      have h2 : 0 ≤ -z := by omega
+      simp only [exactRneIntShift, h1, h2, ↓reduceIte, Int.natAbs_neg, Int.neg_neg]
+
+/-- Concrete single-RNE layer-application operator on `Fin D → Int` activations (`W07-A49-R2-F05`). -/
+def applySignedRneVec {D : Nat} (qBits : Nat) (_l : Nat)
+    (base : Fin D → Int) (deltaZ : Fin D → Int) : Fin D → Int :=
+  fun i => base i + exactRneIntShift (deltaZ i) qBits
+
+/-- V2.2 (`W07-A49-R2-F05`): Wire signed `exactRneIntShift` directly into `deepStackForwardFrom`,
+    proving exact permutation invariance AND `Hot == Cold` excision parity under concrete signed RNE! -/
+theorem deep_multilayer_signed_rne_perm_and_excise_exact
+    {Query : Type} {D : Nat}
+    (lStar qBits : Nat)
+    (baseLayer : Nat → (Fin D → Int) → (Fin D → Int))
+    (excisedId : Nat)
+    (bank₁ bank₂ coldBank : List (DeepGenSkill Query (Fin D → Int) D))
+    (hPerm : List.Perm bank₁ bank₂)
+    (hColdPerm : List.Perm (hotExciseBank excisedId bank₁) coldBank)
+    (sel₁ sel₂ survSel coldSel : List Nat)
+    (hSelPerm : List.Perm sel₁ sel₂)
+    (hSurvPerm : List.Perm survSel coldSel)
+    (start num : Nat)
+    (x : Fin D → Int) :
+    deepStackForwardFrom lStar baseLayer (applySignedRneVec qBits) bank₁ sel₁ start num x =
+      deepStackForwardFrom lStar baseLayer (applySignedRneVec qBits) bank₂ sel₂ start num x ∧
+    deepStackForwardFrom lStar baseLayer (applySignedRneVec qBits) (hotExciseBank excisedId bank₁) survSel start num x =
+      deepStackForwardFrom lStar baseLayer (applySignedRneVec qBits) coldBank coldSel start num x :=
+  ⟨
+    deep_multilayer_perm_invariant lStar baseLayer (applySignedRneVec qBits) hPerm hSelPerm start num x,
+    deep_multilayer_hot_excise_eq_cold lStar baseLayer (applySignedRneVec qBits) excisedId bank₁ coldBank hColdPerm survSel coldSel hSurvPerm start num x
+  ⟩
+
 end JubileeOursG
 
 /-! ## Part VI: 1:1 `#print axioms` Audit for Every Public Theorem -/
+#print axioms JubileeOursG.exactRneDivNat_zero
+#print axioms JubileeOursG.exactRneIntShift_zero
+#print axioms JubileeOursG.exactRneIntShift_neg
+#print axioms JubileeOursG.deep_multilayer_signed_rne_perm_and_excise_exact
+#print axioms JubileeOursG.p4_stack_lipschitz_drift_bound
+#print axioms JubileeOursG.fork_kv_clean_prefix_replay_from_empty
 #print axioms JubileeOursG.non_assoc_rounded_layer_sum_obstruction
 #print axioms JubileeOursG.stale_kv_without_fork_truncation_leaks_excised_skill
 #print axioms JubileeOursG.unguarded_handoff_oscillates_forever

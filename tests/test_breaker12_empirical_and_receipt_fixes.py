@@ -42,6 +42,7 @@ from jubilee_ai.router import fit_own_route_prompt_skeleton
 
 
 class TestBreaker12EmpiricalAndReceiptFixes(unittest.TestCase):
+    @unittest.skipUnless(BENCH_DIR.is_dir(), "Repo-only benchmark test (benchmarks/ excluded from sdist)")
     def test_01_prompt_skeleton_preserves_entities_on_generative_skills_and_strips_templates(self) -> None:
         import experiment_wave1_neurips2026_and_tracks25 as w1
         import experiment_wave2_tracks1346_clbench_maxwell as w2
@@ -235,6 +236,7 @@ class TestBreaker12EmpiricalAndReceiptFixes(unittest.TestCase):
         self.assertIn("NEG_08_KILL_BAR_FAILED", r_kb["reason_codes"])
         self.assertEqual(r_kb["scientific_summary"]["failed_kill_bar_stages"], ["stage1_track2"])
 
+    @unittest.skipUnless(BENCH_DIR.is_dir(), "Repo-only benchmark test (benchmarks/ excluded from sdist)")
     def test_03_standalone_15task_loader_ood_and_classw_hygiene(self) -> None:
         import _olora_15task_loader as loader
 
@@ -261,6 +263,7 @@ class TestBreaker12EmpiricalAndReceiptFixes(unittest.TestCase):
         cw_skels = {re.sub(r"\d+", "<N>", x) for x in cw}
         self.assertGreaterEqual(len(cw_skels), 16)
 
+    @unittest.skipUnless(BENCH_DIR.is_dir(), "Repo-only benchmark test (benchmarks/ excluded from sdist)")
     def test_04_wave1_wave2_disjoint_splits_and_no_rubric_or_wikitext_leakage(self) -> None:
         import experiment_wave1_neurips2026_and_tracks25 as w1
         import experiment_wave2_tracks1346_clbench_maxwell as w2

@@ -1,0 +1,113 @@
+{
+  "canonical_payload_sha256": "dc9e41676d7d091564e5eb8518e38b7462afee17970b09b9a2c2d3e6804ad6bb",
+  "ed25519_public_key_hex": "f8c65120f82541f38e7a374add17af49180dd2ce4cefef1af67893643f81f14d",
+  "ed25519_signature_hex": "449d001611132bc18a59785c4dd7f0f4188cd2663df87200745f48ac696c48779bcdf06dd39b086f16db3f811588a7502d0e56a0d9595a189bc1beef52cba80c",
+  "payload": {
+    "all_stages_passed": false,
+    "engine_source_tree_sha256": "5cd9301400e94509f25e58f36e48b966286c9c92bab776ce2b7da7c86d6eb8a5",
+    "epistemic_tag": "EMPIRICAL_ON_SILICON_A100",
+    "hardware": {
+      "compute_capability": [
+        8,
+        0
+      ],
+      "cuda": "13.0",
+      "gpu_name": "NVIDIA A100-SXM4-40GB",
+      "torch": "2.14.1+cu130",
+      "vram_gb": 39.52
+    },
+    "manifest_sha256": "5b7d8f7b83b9efd5614064dc9dd6664bc7f79e0efd8951d476d1cb0edc0d0832",
+    "peak_vram_gb": 14.211,
+    "stages": {
+      "stage6a_highres_224_vision_cil": {
+        "backbone": "torchvision/vit_b_16(IMAGENET1K_V1)",
+        "dataset": "Flowers102 (100 fine-grained species, 224x224)",
+        "der500_bwt_pp": -57.89,
+        "der500_faa_pct": 9.55,
+        "elapsed_seconds": 53.8,
+        "ewc_bwt_pp": -56.04,
+        "ewc_faa_pct": 15.49,
+        "ft_bwt_pp": -71.0,
+        "ft_faa_pct": 4.96,
+        "jubilee_delsha_mismatches": 0,
+        "jubilee_exact_joint_weight_bwt_pp": 0.0,
+        "jubilee_margin_vs_best_baseline_pp": 75.86,
+        "jubilee_replay_images": 0,
+        "jubilee_zero_replay_faa_pct": 91.35,
+        "num_classes": 100,
+        "num_tasks": 10,
+        "resolution": "224x224",
+        "stage": "stage6a_highres_224_vision_cil",
+        "status": "PASS",
+        "test_images": 6083,
+        "train_images": 2000
+      },
+      "stage6b_50task_generative_llm_stream": {
+        "bare_50task_acc_pct": 0.0,
+        "bitemporal_stale_bleeds": 0,
+        "elapsed_seconds": 51.808,
+        "exec_witness_anchor_hex": "72a147807108aff4e940c137e317b4eeef09383dafedd5afb6df45d7f40ec99f",
+        "exec_witness_frames": 170,
+        "exec_witness_python_verdict": "ACCEPT",
+        "exec_witness_trace_sha256": "fd2681132fcd5c29edb61db6f49ec1d9a349ec3a115e196957efaaa65788c827",
+        "family_hits_bare": {
+          "bitemporal": 0,
+          "coding": 0,
+          "json_tool": 0,
+          "math": 0,
+          "safety": 0
+        },
+        "family_hits_jubilee": {
+          "bitemporal": 10,
+          "coding": 10,
+          "json_tool": 10,
+          "math": 10,
+          "safety": 10
+        },
+        "general_reasoning_bare": "5/5",
+        "general_reasoning_jubilee": "5/5",
+        "hot_eq_cold_hybrid_memory": true,
+        "jubilee_50task_acc_pct": 100.0,
+        "jubilee_bwt_pp": 0.0,
+        "jubilee_gain_pp": 100.0,
+        "model": "Qwen/Qwen2.5-7B-Instruct",
+        "poison_injections": 5,
+        "poison_surviving_after_excision": 0,
+        "stage": "stage6b_50task_generative_llm_stream",
+        "status": "PASS",
+        "total_tasks": 50
+      },
+      "stage6c_v6_consented_epoch_evolution": {
+        "delsha_mismatches": "0/75",
+        "elapsed_seconds": 2.636,
+        "epoch0_linear_acc_pct": 92.38,
+        "epoch1_consented_nonlinear_acc_pct": 97.04,
+        "epoch1_gain_vs_epoch0_pp": 4.67,
+        "epoch2_consented_robe_cascade_acc_pct": 98.17,
+        "epoch2_gain_vs_epoch0_pp": 5.79,
+        "exec_witness_anchor_hex": "bcee14b8fa35b561a465b5c04ca40206a016028e0622490c667d6088f785299d",
+        "exec_witness_frames": 48,
+        "exec_witness_trace_sha256": "7e7f451c02b1923e6d5e9d87e60a07e94ffe15e5dcbda337c34131d1160a1c8b",
+        "feature_source": "Qwen/Qwen2.5-0.5B",
+        "h1_tainted_epochs_blocked": "5/5",
+        "neg09_v2_exact_p": 3.851859888774472e-34,
+        "neg09_v2_verdict": "ACCEPT",
+        "prior_epoch0_serving_max_drift": 0.0,
+        "rollback_to_epoch0_max_drift": 0.0,
+        "seeds": [
+          42,
+          101,
+          2026,
+          7777,
+          31415
+        ],
+        "stage": "stage6c_v6_consented_epoch_evolution",
+        "status": "FAIL"
+      }
+    },
+    "total_elapsed_seconds": 110.759,
+    "version": "5.1.0"
+  },
+  "schema_version": "jubilee_v51_stage6_receipt_v1",
+  "signing_mode": "ENV_PROVIDED"
+}

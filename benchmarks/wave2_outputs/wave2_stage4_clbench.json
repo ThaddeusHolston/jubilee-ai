@@ -66,14 +66,14 @@
   "protocol_scope": "6-domain 12-query synthetic protocol replication (NOT official CL-Bench Docker/DB leaderboard)",
   "stateful_jubilee_v1_0": {
     "bwt_pp": 0.0,
-    "cl_bench_gain_pp": 16.667,
+    "cl_bench_gain_pp": 33.333,
     "excised_domains": [
       "clb_d2_blind_spectrum",
       "clb_d5_exploitable_poker"
     ],
-    "final_avg_acc_pct": 16.667,
+    "final_avg_acc_pct": 33.333,
     "hot_eq_cold_del_sha_mismatches": 0,
-    "mean_immediate_acc_pct": 16.667,
+    "mean_immediate_acc_pct": 33.333,
     "routing_acc_pct": 83.333
   },
   "stateful_seqlora": {
@@ -149,7 +149,7 @@
         }
       }
     ],
-    "wall_clock_sec": 83.02,
+    "wall_clock_sec": 89.95,
     "weight_decay": 0.0
   },
   "stateful_seqlora_tuned_baseline": {
@@ -225,9 +225,9 @@
         }
       }
     ],
-    "wall_clock_sec": 64.74,
+    "wall_clock_sec": 69.41,
     "weight_decay": 0.01
   },
   "stateless_base_avg_pct": 0.0,
-  "wall_clock_sec": 360.43
+  "wall_clock_sec": 491.45
 }

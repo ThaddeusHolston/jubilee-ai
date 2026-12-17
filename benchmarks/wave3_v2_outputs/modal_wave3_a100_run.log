@@ -1,0 +1,46 @@
+[WAVE3-v2.0] Live GPU: NVIDIA A100-SXM4-40GB (42.43 GB) | stages=['continual_ttt', 'neurogenesis', 'exact_bnb_v4', 'lemma_cpp_32kib', 'mw_e5_cuda']
+[WAVE3-v2.0] Loading frozen encoder BAAI/bge-m3 (FP16) & backbone Qwen/Qwen2.5-7B-Instruct (BF16)...
+[transformers] `torch_dtype` is deprecated! Use `dtype` instead!
+
+Loading weights:   0%|          | 0/339 [00:00<?, ?it/s]
+Loading weights:   4%|▍         | 14/339 [00:00<00:02, 117.04it/s]
+Loading weights:  16%|█▌        | 55/339 [00:00<00:01, 229.13it/s]
+Loading weights:  25%|██▌       | 85/339 [00:00<00:00, 256.67it/s]
+Loading weights:  33%|███▎      | 111/339 [00:00<00:01, 217.92it/s]
+Loading weights:  42%|████▏     | 143/339 [00:00<00:00, 239.24it/s]
+Loading weights:  50%|████▉     | 168/339 [00:00<00:00, 227.06it/s]
+Loading weights:  57%|█████▋    | 192/339 [00:00<00:00, 218.24it/s]
+Loading weights:  63%|██████▎   | 215/339 [00:01<00:00, 199.96it/s]
+Loading weights:  72%|███████▏  | 244/339 [00:01<00:00, 193.92it/s]
+Loading weights:  78%|███████▊  | 266/339 [00:01<00:00, 198.36it/s]
+Loading weights:  85%|████████▍ | 288/339 [00:01<00:00, 200.64it/s]
+Loading weights:  91%|█████████ | 309/339 [00:01<00:00, 184.49it/s]
+Loading weights: 100%|██████████| 339/339 [00:01<00:00, 217.36it/s]
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+
+Loading weights:   0%|          | 0/391 [00:00<?, ?it/s]
+Loading weights:   1%|▏         | 5/391 [00:00<00:57,  6.72it/s]
+Loading weights:  75%|███████▍  | 292/391 [00:00<00:00, 467.98it/s]
+Loading weights: 100%|██████████| 391/391 [00:00<00:00, 419.44it/s]
+  [STAGE 1 Continual-TTT] Hot==Cold=True | veto_deny=True | excise_ms=0.410ms | CTT1=6157B
+  [STAGE 2 NeuroGenesis] alien_L0=100.0% vs L19=50.0% | Qwen7B_L0_shift=0.3281 nats | routing_diffs=0 | prot_clean=True
+  [STAGE 3 ExactBnB v4] K=10,000 | brute_parity=100.0% (disagreements=0) | R@1=100.0% | med=0.5407ms | slot=447B | DelSHA=0
+  [DATA] mnli     (nyu-mll/glue/mnli) | train=200 val=48 probe=16 test=100
+  [DATA] cb       (aps/super_glue/cb) | train=193 val=41 probe=16 test=56
+  [DATA] wic      (aps/super_glue/wic) | train=200 val=48 probe=16 test=100
+  [DATA] copa     (aps/super_glue/copa) | train=200 val=48 probe=16 test=100
+  [DATA] qqp      (nyu-mll/glue/qqp) | train=200 val=48 probe=16 test=100
+  [DATA] boolq    (aps/super_glue/boolq) | train=200 val=48 probe=16 test=100
+  [DATA] rte      (nyu-mll/glue/rte) | train=200 val=48 probe=16 test=100
+  [DATA] imdb     (stanfordnlp/imdb) | train=200 val=48 probe=16 test=100
+  [DATA] yelp     (Yelp/yelp_review_full) | train=200 val=48 probe=16 test=100
+  [DATA] amazon   (SetFit/amazon_reviews_multi_en) | train=200 val=48 probe=16 test=100
+  [DATA] sst2     (nyu-mll/glue/sst2) | train=200 val=48 probe=16 test=100
+  [DATA] dbpedia  (fancyzhx/dbpedia_14) | train=200 val=48 probe=16 test=100
+  [DATA] agnews   (fancyzhx/ag_news) | train=200 val=48 probe=16 test=100
+  [DATA] multirc  (aps/super_glue/multirc) | train=200 val=48 probe=16 test=100
+  [DATA] yahoo    (community-datasets/yahoo_answers_topics) | train=200 val=48 probe=16 test=100
+  [STAGE 4 Lemma C++ & <32KiB] outside_CE: unlocked=24.133 -> locked=4.26e-15 nats | 32KiB max=32671B (mean=29.26 KiB) | raw=78.17% -> 32KiB=78.30% (drop=-0.13pp | rtr=-0.33pp, hd=+0.27pp, chg=47/1456)
+  [STAGE 5 MW-E5 CUDA] latency=30.005ms (MW-E4=17.040ms) | wire=8.262 B/el (4.841x vs MW-E4, early_exit=99.96%) | vsKulisch=0 | K65536=0
+
+[WAVE3-v2.0 COMPLETE] wall=138.4s | peak_vram=23.35 GB | audit_raw=ACCEPT | audit_env=ACCEPT | strict=ACCEPT

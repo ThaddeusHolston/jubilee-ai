@@ -31,6 +31,8 @@ import math
 import os
 import platform
 import random
+import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -38,17 +40,24 @@ import sys
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+import types
+from dataclasses import dataclass, field, fields as dataclass_fields, is_dataclass
+from fractions import Fraction
 from pathlib import Path
-from typing import Any, Callable, Dict, Generic, Iterator, List, Optional, Sequence, Tuple, TypeVar
+from typing import Any, Callable, Dict, Generic, Iterator, List, Optional, Sequence, Set, Tuple, TypeVar
 
 import numpy as np
 
+from ._ed25519 import ed25519_is_valid_public_key
+from ._guards import _scan_python_seq_for_forbidden, require_finite_float, require_strict_int
 from .audit_ledger import (
     AtomicWALStore,
     RootCredential,
     TwoWorldLedger,
+    _reject_json_constant,
     canonical_json_bytes,
+    loads_strict_json,
+    sanitize_for_json,
     sha256_array,
     sha256_bytes,
 )
@@ -92,12 +101,16 @@ _INT64_MAX_PY: int = (1 << 63) - 1
 
 
 def _as_exact_finite_fp32_np(x: Any, *, context: str) -> np.ndarray:
-    """Validate and convert input array to finite FP32, rejecting complex, lossy int, and Inf/NaN."""
+    """Validate and convert input array to finite FP32, rejecting complex, bool, string, lossy int, and Inf/NaN."""
+    if not isinstance(x, np.ndarray):
+        _scan_python_seq_for_forbidden(x, context, allow_bool=False, seen=set())
     raw = np.asarray(x)
     if np.iscomplexobj(raw):
         raise TypeError(f"{context} does not accept complex inputs (got {raw.dtype}).")
     if raw.dtype == np.bool_:
         raise TypeError(f"{context} does not accept bool inputs (got {raw.dtype}).")
+    if raw.dtype.hasobject or raw.dtype.kind not in ("f", "i", "u"):
+        raise TypeError(f"{context} requires real/integer numeric inputs (got {raw.dtype}).")
     if np.issubdtype(raw.dtype, np.integer):
         with np.errstate(over="ignore", invalid="ignore"):
             arr = raw.astype(np.float32)
@@ -198,7 +211,16 @@ def kulisch_add_np(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """Exact associative, commutative Kulisch addition of canonical int64 `(..., 10)` accumulators."""
     if a.shape != b.shape:
         raise ValueError(f"kulisch_add_np requires identical shapes, got {a.shape} vs {b.shape}.")
-    return _kulisch_normalize_np(a + b)
+    a64 = _validate_int64_limbs_np(a, context="kulisch_add_np")
+    b64 = _validate_int64_limbs_np(b, context="kulisch_add_np")
+    pos_b = np.where(b64 > 0, b64, np.int64(0))
+    neg_b = np.where(b64 < 0, b64, np.int64(0))
+    if np.any(
+        ((b64 > 0) & (a64 > _INT64_MAX_NP - pos_b))
+        | ((b64 < 0) & (a64 < _INT64_MIN_NP - neg_b))
+    ):
+        raise OverflowError("kulisch_add_np: int64 limb addition overflow.")
+    return _kulisch_normalize_np(a64 + b64)
 
 
 def kulisch_to_fp32_np(limbs: np.ndarray, *, neg_zero_mask: Optional[np.ndarray] = None) -> np.ndarray:
@@ -287,19 +309,35 @@ def kulisch_to_fp32_np(limbs: np.ndarray, *, neg_zero_mask: Optional[np.ndarray]
 
 
 def tbik_reduce_kulisch_np(leaves: Sequence[np.ndarray], tp: int) -> np.ndarray:
-    """TBIK depth-3 balanced binary tree reduction over 8 canonical leaf shards across `tp in {1,2,4,8}`."""
-    if len(leaves) != 8 or tp not in (1, 2, 4, 8):
-        raise ValueError("TBIK depth-3 requires exactly 8 leaves and tp in {1, 2, 4, 8}.")
-    arrs = [_as_exact_finite_fp32_np(lv, context="tbik_reduce_kulisch_np") for lv in leaves]
-    expected_shape = arrs[0].shape
-    for idx, arr in enumerate(arrs[1:], start=1):
-        if arr.shape != expected_shape:
-            raise ValueError(
-                f"tbik_reduce_kulisch_np requires identical leaf shapes: leaf 0 has {expected_shape}, leaf {idx} has {arr.shape}."
-            )
-    all_neg_zero = np.ones(expected_shape, dtype=bool)
-    for arr in arrs:
-        all_neg_zero &= arr.view(np.uint32) == np.uint32(0x80000000)
+    """TBIK depth-3 balanced binary tree reduction over 8 canonical leaf shards across `tp in {1,2,4,8}`.
+
+    Snapshots each leaf immediately before advancing the iterator (`VF-0318`) so recycled mutable
+    buffers cannot overwrite earlier leaves or corrupt the signed-zero mask.
+    """
+    tp_i = require_strict_int(tp, "tp")
+    if tp_i not in (1, 2, 4, 8):
+        raise ValueError("TBIK depth-3 requires tp in {1, 2, 4, 8}.")
+    tp = tp_i
+    arrs: List[np.ndarray] = []
+    expected_shape: Optional[Tuple[int, ...]] = None
+    all_neg_zero: Optional[np.ndarray] = None
+    for idx, lv in enumerate(leaves):
+        if idx >= 8:
+            raise ValueError("TBIK depth-3 requires exactly 8 leaves (received > 8).")
+        snap = np.array(_as_exact_finite_fp32_np(lv, context="tbik_reduce_kulisch_np"), copy=True)
+        if expected_shape is None:
+            expected_shape = snap.shape
+            all_neg_zero = snap.view(np.uint32) == np.uint32(0x80000000)
+        else:
+            if snap.shape != expected_shape:
+                raise ValueError(
+                    f"tbik_reduce_kulisch_np requires identical leaf shapes: leaf 0 has {expected_shape}, leaf {idx} has {snap.shape}."
+                )
+            if all_neg_zero is not None:
+                all_neg_zero &= snap.view(np.uint32) == np.uint32(0x80000000)
+        arrs.append(snap)
+    if len(arrs) != 8 or all_neg_zero is None:
+        raise ValueError(f"TBIK depth-3 requires exactly 8 leaves, received {len(arrs)}.")
     per_rank = 8 // tp
     rank_roots: List[np.ndarray] = []
     for r in range(tp):
@@ -316,16 +354,20 @@ def tbik_reduce_kulisch_np(leaves: Sequence[np.ndarray], tp: int) -> np.ndarray:
 
 
 def kulisch_sum_sequence_np(arrays: Sequence[np.ndarray]) -> np.ndarray:
-    """Exact permutation-invariant Kulisch sum of an arbitrary sequence of FP32 arrays."""
-    if not arrays:
-        raise ValueError("arrays must be non-empty.")
-    arrs = [_as_exact_finite_fp32_np(a, context="kulisch_sum_sequence_np") for a in arrays]
-    expected_shape = arrs[0].shape
-    for idx, arr in enumerate(arrs[1:], start=1):
-        if arr.shape != expected_shape:
+    """Exact permutation-invariant Kulisch sum of an arbitrary sequence of FP32 arrays (`VF-0318` snapshot-safe)."""
+    arrs: List[np.ndarray] = []
+    expected_shape: Optional[Tuple[int, ...]] = None
+    for idx, a in enumerate(arrays):
+        snap = np.array(_as_exact_finite_fp32_np(a, context="kulisch_sum_sequence_np"), copy=True)
+        if expected_shape is None:
+            expected_shape = snap.shape
+        elif snap.shape != expected_shape:
             raise ValueError(
-                f"kulisch_sum_sequence_np requires identical array shapes: index 0 has {expected_shape}, index {idx} has {arr.shape}."
+                f"kulisch_sum_sequence_np requires identical array shapes: index 0 has {expected_shape}, index {idx} has {snap.shape}."
             )
+        arrs.append(snap)
+    if not arrs:
+        raise ValueError("arrays must be non-empty.")
     all_neg_zero = arrs[0].view(np.uint32) == np.uint32(0x80000000)
     acc = fp32_to_kulisch_np(arrs[0])
     for arr in arrs[1:]:
@@ -379,14 +421,49 @@ def _kulisch_normalize_torch(limbs: Any) -> Any:
     return out
 
 
+def _validate_torch_fp32_input(x: Any, context: str, *, strict_host_check: bool = True) -> Any:
+    """Validate PyTorch tensor input before FP32 encoding: reject bool, complex, and lossy integers."""
+    torch = _try_import_torch()
+    if torch is None:
+        raise ImportError(f"{context} requires PyTorch. Install: pip install jubilee-ai[cuda]")
+    if callable(getattr(x, "is_complex", None)) and bool(x.is_complex()):
+        raise TypeError(f"{context} does not accept complex inputs (got {x.dtype}).")
+    if getattr(x, "dtype", None) == torch.bool:
+        raise TypeError(f"{context} does not accept bool inputs (got {x.dtype}).")
+    x32 = x.to(torch.float32).contiguous()
+    if strict_host_check and getattr(x, "dtype", None) in (
+        torch.int8, torch.uint8, torch.int16, torch.int32, torch.int64,
+    ):
+        x64 = x.to(torch.int64)
+        is_min = x64 == _INT64_MIN_PY
+        in_range = (x32 > -9223372036854775808.0) & (x32 < 9223372036854775808.0)
+        safe_f32 = torch.where(in_range, x32, torch.zeros_like(x32))
+        rt_ok = (in_range & (safe_f32.to(torch.int64) == x64)) | (is_min & (x32 == -9223372036854775808.0))
+        if not bool(torch.all(rt_ok).item()):
+            raise ValueError(
+                f"{context} received lossy integer input ({x.dtype}); cast explicitly to float32."
+            )
+    return x32
+
+
+def _validate_torch_int_limbs(limbs: Any, context: str) -> None:
+    """Validate PyTorch limb tensor is strictly signed/unsigned integer (never bool/float/complex)."""
+    torch = _try_import_torch()
+    if torch is None:
+        raise ImportError(f"{context} requires PyTorch. Install: pip install jubilee-ai[cuda]")
+    dt = getattr(limbs, "dtype", None)
+    if dt == torch.bool or (callable(getattr(limbs, "is_floating_point", None)) and bool(limbs.is_floating_point())) or (
+        callable(getattr(limbs, "is_complex", None)) and bool(limbs.is_complex())
+    ):
+        raise TypeError(f"{context} requires integer limb tensor, got {dt}.")
+
+
 def fp32_to_kulisch_torch(x: Any) -> Any:
     """Convert finite `torch.float32` tensor `(...,)` to canonical `torch.int64 (..., 10)` Kulisch."""
     torch = _try_import_torch()
     if torch is None:
         raise ImportError("fp32_to_kulisch_torch requires PyTorch. Install: pip install jubilee-ai[cuda]")
-    if callable(getattr(x, "is_complex", None)) and bool(x.is_complex()):
-        raise TypeError(f"Kulisch superaccumulator does not accept complex inputs (got {x.dtype}).")
-    x32 = x.to(torch.float32).contiguous()
+    x32 = _validate_torch_fp32_input(x, "fp32_to_kulisch_torch", strict_host_check=True)
     flat = x32.reshape(-1)
     n = flat.numel()
     device = flat.device
@@ -425,9 +502,27 @@ def fp32_to_kulisch_torch(x: Any) -> Any:
 
 
 def kulisch_add_torch(a: Any, b: Any) -> Any:
-    """Exact associative, commutative `torch.int64 (..., 10)` Kulisch addition on CPU/CUDA."""
+    """Exact associative, commutative `torch.int64 (..., 10)` Kulisch addition on CPU/CUDA.
+    Fail-closed against signed `int64` wraparound (`CRUCIBLE-06`: `KULISCH_ADD_TORCH_SILENT_INT64_WRAP`).
+    """
+    torch = _try_import_torch()
     if tuple(a.shape) != tuple(b.shape):
         raise ValueError(f"kulisch_add_torch requires identical shapes, got {tuple(a.shape)} vs {tuple(b.shape)}.")
+    if torch is not None:
+        _validate_torch_int_limbs(a, "kulisch_add_torch")
+        _validate_torch_int_limbs(b, "kulisch_add_torch")
+        a64 = a.to(torch.int64)
+        b64 = b.to(torch.int64)
+        pos_b = torch.where(b64 > 0, b64, torch.zeros_like(b64))
+        neg_b = torch.where(b64 < 0, b64, torch.zeros_like(b64))
+        if bool(
+            torch.any(
+                ((b64 > 0) & (a64 > _INT64_MAX_PY - pos_b))
+                | ((b64 < 0) & (a64 < _INT64_MIN_PY - neg_b))
+            ).item()
+        ):
+            raise OverflowError("kulisch_add_torch: int64 limb addition overflow.")
+        return _kulisch_normalize_torch(a64 + b64)
     return _kulisch_normalize_torch(a + b)
 
 
@@ -436,6 +531,7 @@ def kulisch_to_fp32_torch(limbs: Any, *, neg_zero_mask: Any = None) -> Any:
     torch = _try_import_torch()
     if torch is None:
         raise ImportError("kulisch_to_fp32_torch requires PyTorch. Install: pip install jubilee-ai[cuda]")
+    _validate_torch_int_limbs(limbs, "kulisch_to_fp32_torch")
     if limbs.ndim < 1 or int(limbs.shape[-1]) != KULISCH_NUM_LIMBS:
         raise ValueError(f"Expected {KULISCH_NUM_LIMBS} Kulisch limbs on last axis, got shape {tuple(limbs.shape)}.")
     orig_shape = tuple(limbs.shape[:-1])
@@ -546,16 +642,24 @@ def tbik_reduce_kulisch_dist(
     if world_size not in (1, 2, 4, 8):
         raise ValueError(f"TBIK depth-3 requires world_size in {{1, 2, 4, 8}}, got {world_size}.")
     expected_local = 8 // world_size
-    if len(local_leaves) != expected_local:
-        raise ValueError(f"Expected {expected_local} local leaves for TP={world_size}, got {len(local_leaves)}.")
-
-    x32_leaves = [leaf.to(torch.float32).contiguous() for leaf in local_leaves]
-    expected_shape = tuple(x32_leaves[0].shape)
-    for idx, x32 in enumerate(x32_leaves[1:], start=1):
-        if tuple(x32.shape) != expected_shape:
+    # Consume iterator ONE leaf at a time with owned float32 clones so recycled buffers cannot alias (`W06-A38-R2-F01`)
+    x32_leaves: List[Any] = []
+    expected_shape: Optional[Tuple[int, ...]] = None
+    for idx, leaf in enumerate(local_leaves):
+        if idx >= expected_local:
+            raise ValueError(f"Expected {expected_local} local leaves for TP={world_size}, got > {expected_local}.")
+        x32 = _validate_torch_fp32_input(leaf, "tbik_reduce_kulisch_dist", strict_host_check=True).clone().contiguous()
+        if not bool(torch.isfinite(x32).all().item()):
+            raise ValueError(f"tbik_reduce_kulisch_dist leaf {idx} contains non-finite values.")
+        if expected_shape is None:
+            expected_shape = tuple(x32.shape)
+        elif tuple(x32.shape) != expected_shape:
             raise ValueError(
                 f"tbik_reduce_kulisch_dist requires identical leaf shapes: leaf 0 has {expected_shape}, leaf {idx} has {tuple(x32.shape)}."
             )
+        x32_leaves.append(x32)
+    if len(x32_leaves) != expected_local or expected_shape is None:
+        raise ValueError(f"Expected {expected_local} local leaves for TP={world_size}, got {len(x32_leaves)}.")
 
     all_nz = torch.ones(expected_shape, dtype=torch.int64, device=x32_leaves[0].device)
     for x32 in x32_leaves:
@@ -637,9 +741,119 @@ def _tree_max_last_np(x: np.ndarray) -> np.ndarray:
     return cur[..., 0]
 
 
+def _require_real_numeric_np(x: Any, name: str) -> np.ndarray:
+    """Strictly require real numeric (float/int/uint) non-boolean array (`VF-0319`)."""
+    arr = np.asarray(x)
+    if arr.dtype == np.bool_ or arr.dtype.kind not in ("f", "i", "u"):
+        raise ValueError(f"{name} requires a real numeric non-boolean array, got dtype={arr.dtype}.")
+    return arr
+
+
+def _int_to_bf16_single_rne_f32(val: int) -> np.float32:
+    """Exact single-round IEEE-754 RNE of Python int -> bfloat16 represented as float32 (`W06-A40-R2-F06`)."""
+    if val == 0:
+        return np.float32(0.0)
+    neg = val < 0
+    mag = -val if neg else val
+    bl = mag.bit_length()
+    if bl <= 8:
+        out = float(mag)
+        return np.float32(-out if neg else out)
+    shift = bl - 8
+    top = mag >> shift
+    rem = mag & ((1 << shift) - 1)
+    half = 1 << (shift - 1)
+    if rem > half or (rem == half and (top & 1) == 1):
+        top += 1
+        if top == (1 << 8):
+            top >>= 1
+            shift += 1
+    out = math.ldexp(float(top), shift)
+    return np.float32(-out if neg else out)
+
+
 def f32_to_bf16_round_np(x: np.ndarray) -> np.ndarray:
-    """Exact IEEE-754 RNE float32 -> bfloat16 (represented back in float32), preserving all NaNs."""
-    u = np.asarray(x, dtype=np.float32).view(np.uint32)
+    """Exact single-round IEEE-754 RNE -> bfloat16 (represented back in float32), preserving all NaNs,
+    all endiannesses (`<f8`/`>f8`), exact integer RNE (zero FP32 double-rounding), and 0-D shapes (`W06-A40-R2-F06`).
+    """
+    raw = _require_real_numeric_np(x, "f32_to_bf16_round_np")
+    orig_shape = raw.shape
+    if raw.dtype.kind in ("i", "u"):
+        if raw.ndim == 0:
+            return np.asarray(_int_to_bf16_single_rne_f32(int(raw.item())), dtype=np.float32)
+        flat_raw = np.ascontiguousarray(raw).ravel()
+        out_f32 = np.empty(flat_raw.size, dtype=np.float32)
+        for idx_i in range(flat_raw.size):
+            out_f32[idx_i] = _int_to_bf16_single_rne_f32(int(flat_raw[idx_i]))
+        return out_f32.reshape(orig_shape)
+    if raw.dtype.kind == "f" and raw.dtype.itemsize == 8:
+        u64 = np.ascontiguousarray(raw, dtype=np.float64).view(np.uint64).ravel()
+        sign = ((u64 >> np.uint64(63)) & np.uint64(1)).astype(np.uint32)
+        exp64 = ((u64 >> np.uint64(52)) & np.uint64(0x7FF)).astype(np.int64)
+        frac64 = u64 & np.uint64(0xFFFFFFFFFFFFF)
+
+        is_nan = (exp64 == 0x7FF) & (frac64 != np.uint64(0))
+        is_inf = (exp64 == 0x7FF) & (frac64 == np.uint64(0))
+        is_zero = (exp64 == 0) & (frac64 == np.uint64(0))
+        unbiased = np.where(exp64 == 0, -1022, exp64 - 1023)
+
+        # Normal BF16 branch (-126 <= unbiased <= 127)
+        bf_exp = np.clip(unbiased + 127, 0, 255)
+        top7 = (frac64 >> np.uint64(45)).astype(np.int64)
+        rem_n = frac64 & np.uint64((1 << 45) - 1)
+        half_n = np.uint64(1 << 44)
+        rup_n = (rem_n > half_n) | ((rem_n == half_n) & ((top7 & 1) == 1))
+        mant_n = top7 + rup_n.astype(np.int64)
+        carry_n = mant_n >= 128
+        mant_n = np.where(carry_n, 0, mant_n)
+        bf_exp = np.where(carry_n, bf_exp + 1, bf_exp)
+        u_norm = np.where(
+            bf_exp >= 255,
+            (sign << np.uint32(31)) | np.uint32(0x7F800000),
+            (sign << np.uint32(31))
+            | (bf_exp.astype(np.uint32) << np.uint32(23))
+            | (mant_n.astype(np.uint32) << np.uint32(16)),
+        )
+
+        # Subnormal BF16 branch (-134 <= unbiased <= -127, exact binary64 normal)
+        is_sub_bf = (exp64 > 0) & (unbiased >= -134) & (unbiased <= -127)
+        sig53 = np.uint64(1 << 52) | frac64
+        sh_s = np.clip(-81 - unbiased, 46, 53).astype(np.uint64)
+        q_s = (sig53 >> sh_s).astype(np.int64)
+        rem_s = sig53 & ((np.uint64(1) << sh_s) - np.uint64(1))
+        half_s = np.uint64(1) << (sh_s - np.uint64(1))
+        rup_s = (rem_s > half_s) | ((rem_s == half_s) & ((q_s & 1) == 1))
+        q_out = q_s + rup_s.astype(np.int64)
+        u_sub = np.where(
+            q_out >= 128,
+            (sign << np.uint32(31)) | np.uint32(0x00800000),
+            (sign << np.uint32(31)) | (q_out.astype(np.uint32) << np.uint32(16)),
+        )
+
+        u_zero = sign << np.uint32(31)
+        u_inf = (sign << np.uint32(31)) | np.uint32(0x7F800000)
+        u_nan = (
+            (sign << np.uint32(31))
+            | np.uint32(0x7FC00000)
+            | (((frac64 >> np.uint64(45)).astype(np.uint32)) << np.uint32(16))
+        )
+
+        out_u32 = np.where(
+            is_nan,
+            u_nan,
+            np.where(
+                is_inf | (unbiased > 127),
+                u_inf,
+                np.where(
+                    is_zero | (unbiased < -134),
+                    u_zero,
+                    np.where(is_sub_bf, u_sub, u_norm),
+                ),
+            ),
+        )
+        return out_u32.view(np.float32).reshape(orig_shape)
+
+    u = np.ascontiguousarray(raw, dtype=np.float32).view(np.uint32)
     is_nan = (u & np.uint32(0x7FFFFFFF)) > np.uint32(0x7F800000)
     lsb = (u >> np.uint32(16)) & np.uint32(1)
     rounding_bias = np.uint32(0x7FFF) + lsb
@@ -647,7 +861,7 @@ def f32_to_bf16_round_np(x: np.ndarray) -> np.ndarray:
     # Preserve every sNaN/qNaN as a quiet BF16 NaN (never wrap to ±0.0 or truncate to ±Inf).
     u_nan = (u & np.uint32(0xFFFF0000)) | np.uint32(0x00400000)
     out = np.where(is_nan, u_nan, u_bf16)
-    return out.view(np.float32)
+    return out.view(np.float32).reshape(orig_shape)
 
 
 def pinned_gemm_splitk1_np(
@@ -663,21 +877,40 @@ def pinned_gemm_splitk1_np(
     Uses fixed K-tiling and balanced binary-tree reduction inside every K-tile so `B=1` and
     mixed `B=8` produce bit-for-bit identical outputs (`splitK1_gemm_batch_invariant`).
     """
-    orig_shape = x.shape[:-1]
-    k_dim = x.shape[-1]
-    if weight.ndim != 2 or weight.shape[1] != k_dim:
-        raise ValueError(f"pinned_gemm_splitk1_np weight shape {weight.shape} incompatible with K={k_dim}.")
-    n_dim = weight.shape[0]
+    blk_k = require_strict_int(block_k, "block_k", min_value=1)
+    if type(out_bf16) is not bool:
+        raise ValueError("out_bf16 must be a literal bool.")
+    x_arr = _require_real_numeric_np(x, "x")
+    w_arr = _require_real_numeric_np(weight, "weight")
+    if x_arr.ndim < 1:
+        raise ValueError(f"pinned_gemm_splitk1_np requires x.ndim >= 1, got shape {x_arr.shape}.")
+    orig_shape = x_arr.shape[:-1]
+    k_dim = int(x_arr.shape[-1])
+    if w_arr.ndim != 2 or int(w_arr.shape[1]) != k_dim:
+        raise ValueError(f"pinned_gemm_splitk1_np weight shape {w_arr.shape} incompatible with K={k_dim}.")
+    n_dim = int(w_arr.shape[0])
+    b_arr: Optional[np.ndarray] = None
+    if bias is not None:
+        b_arr = _require_real_numeric_np(bias, "bias")
+        if b_arr.ndim != 1 or int(b_arr.shape[0]) != n_dim:
+            raise ValueError(f"pinned_gemm_splitk1_np bias shape {b_arr.shape} != ({n_dim},).")
     m_dim = int(math.prod(orig_shape)) if orig_shape else 1
-    x2 = f32_to_bf16_round_np(x.reshape(m_dim, k_dim))
-    w2 = f32_to_bf16_round_np(weight)
+    if m_dim == 0 or n_dim == 0 or k_dim == 0:
+        acc = np.zeros((m_dim, n_dim), dtype=np.float32)
+        if b_arr is not None:
+            acc = acc + b_arr.astype(np.float32)
+        if out_bf16:
+            acc = f32_to_bf16_round_np(acc)
+        return acc.reshape(orig_shape + (n_dim,))
+    x2 = f32_to_bf16_round_np(x_arr.reshape(m_dim, k_dim))
+    w2 = f32_to_bf16_round_np(w_arr)
     acc = np.zeros((m_dim, n_dim), dtype=np.float32)
-    for k0 in range(0, k_dim, block_k):
-        k1 = min(k0 + block_k, k_dim)
+    for k0 in range(0, k_dim, blk_k):
+        k1 = min(k0 + blk_k, k_dim)
         prod = x2[:, None, k0:k1] * w2[None, :, k0:k1]
         acc = acc + _tree_sum_last_np(prod)
-    if bias is not None:
-        acc = acc + bias.astype(np.float32)
+    if b_arr is not None:
+        acc = acc + b_arr.astype(np.float32)
     if out_bf16:
         acc = f32_to_bf16_round_np(acc)
     return acc.reshape(orig_shape + (n_dim,))
@@ -733,12 +966,27 @@ def pinned_rmsnorm_np(
     Uses exact power-of-2 per-row prescaling only on extreme scales (`> 1e15` or `< 1e-15`)
     to prevent `x^2` overflow/underflow while remaining bit-identical on normal activations.
     """
-    xf = np.asarray(x, dtype=np.float32)
-    d = xf.shape[-1]
-    if d == 0:
-        out = np.empty_like(xf)
-        return f32_to_bf16_round_np(out) if out_bf16 else out
-    eps_f = np.float32(eps)
+    if type(out_bf16) is not bool:
+        raise ValueError("out_bf16 must be a literal bool.")
+    eps_v = require_finite_float(eps, "eps", min_value=0.0)
+    with np.errstate(over="ignore"):
+        eps_chk = np.float32(eps_v)
+    if not np.isfinite(eps_chk):
+        raise ValueError(f"pinned_rmsnorm_np: eps={eps_v!r} overflows float32 (`W06-A40-R2-F06`).")
+    if eps_v > 0.0 and eps_chk == np.float32(0.0):
+        raise ValueError(f"pinned_rmsnorm_np: eps={eps_v!r} underflows float32 to 0.0 (`VF-0319`).")
+    x_raw = _require_real_numeric_np(x, "x")
+    w_raw = _require_real_numeric_np(weight, "weight")
+    if x_raw.ndim < 1:
+        raise ValueError(f"pinned_rmsnorm_np requires x.ndim >= 1, got shape {x_raw.shape}.")
+    d = int(x_raw.shape[-1])
+    if d <= 0:
+        raise ValueError(f"pinned_rmsnorm_np requires hidden dim d > 0, got shape {x_raw.shape}.")
+    if w_raw.ndim != 1 or int(w_raw.shape[0]) != d:
+        raise ValueError(f"pinned_rmsnorm_np weight shape {w_raw.shape} != ({d},).")
+    xf = np.asarray(x_raw, dtype=np.float32)
+    wf = np.asarray(w_raw, dtype=np.float32)
+    eps_f = np.float32(eps_v)
     row_max = _tree_max_last_np(np.abs(xf))
     need_down = np.isfinite(row_max) & (row_max > np.float32(1e15))
     # Scale up tiny rows only when eps*s^2 will stay finite and small rows wouldn't be dominated by eps.
@@ -760,11 +1008,11 @@ def pinned_rmsnorm_np(
         ss = _tree_sum_last_np(xs * xs)
         eps_scaled = np.float32(0.0) if eps_f == np.float32(0.0) else (eps_f * scale) * scale
         rstd = np.float32(1.0) / np.sqrt(ss / np.float32(d) + eps_scaled)
-        y = (xs * rstd[..., None]) * np.asarray(weight, dtype=np.float32)
+        y = (xs * rstd[..., None]) * wf
     else:
         ss = _tree_sum_last_np(xf * xf)
         rstd = np.float32(1.0) / np.sqrt(ss / np.float32(d) + eps_f)
-        y = (xf * rstd[..., None]) * np.asarray(weight, dtype=np.float32)
+        y = (xf * rstd[..., None]) * wf
     return f32_to_bf16_round_np(y) if out_bf16 else y
 
 
@@ -776,39 +1024,223 @@ def pinned_fixed_chunk_attention_np(
     *,
     block_kv: int = PINNED_ATTN_BLOCK_KV,
     out_bf16: bool = True,
+    attention_mask: Optional[np.ndarray] = None,
+    position_space: str = "auto",
 ) -> np.ndarray:
-    """Pinned Split-KV=1 fixed-BLOCK_KV online-softmax causal GQA attention (batch-invariant!)."""
-    bsz, n_heads, q_len, head_dim = q.shape
-    n_kv_heads = k_cache.shape[1]
-    k_tot = k_cache.shape[2]
+    """Pinned Split-KV=1 fixed-BLOCK_KV online-softmax causal GQA attention (batch-invariant!).
+
+    Pillar 5.3 (`Seven.compact_left_pad`): When `attention_mask` (`[B, K_tot]`, 1=real / 0=PAD)
+    is supplied, compacts each batch row's real tokens onto contiguous logical indices BEFORE
+    fixed-chunking so left-padded `B > 1` executes the exact bit-identical operation DAG as
+    unpadded `B = 1` (0.0 ULP drift!) and excludes PAD rows/keys from softmax max/sum.
+
+    `position_space` (`W06-A40-R2-F04`):
+      - `'physical'`: `q_positions` index into the uncompacted `[0..K_tot-1]` KV grid (uniform across prefill & decode).
+      - `'logical'`: `q_positions` index into the compacted `[0..n_real-1]` real-token grid (HF cumulative left-pad positions).
+      - `'auto'` (default): backward-compatible HF left-pad prefill detection; pass explicit `'physical'` or `'logical'` for unambiguous contracts.
+    """
+    if type(out_bf16) is not bool:
+        raise ValueError(f"pinned_fixed_chunk_attention_np: out_bf16 must be a literal bool, got {type(out_bf16).__name__}.")
+    if position_space not in ("auto", "physical", "logical"):
+        raise ValueError(f"pinned_fixed_chunk_attention_np: invalid position_space={position_space!r}.")
+    q_arr = np.asarray(q)
+    k_arr = np.asarray(k_cache)
+    v_arr = np.asarray(v_cache)
+    qpos_arr = np.asarray(q_positions)
+    if q_arr.ndim != 4 or k_arr.ndim != 4 or v_arr.ndim != 4:
+        raise ValueError(
+            f"pinned_fixed_chunk_attention_np requires 4D q/k/v tensors, "
+            f"got q={q_arr.shape}, k={k_arr.shape}, v={v_arr.shape}."
+        )
+    if q_arr.dtype == np.bool_ or k_arr.dtype == np.bool_ or v_arr.dtype == np.bool_:
+        raise ValueError("pinned_fixed_chunk_attention_np forbids boolean q/k/v tensors.")
+    if q_arr.dtype.kind not in ("f", "i", "u") or k_arr.dtype.kind not in ("f", "i", "u") or v_arr.dtype.kind not in ("f", "i", "u"):
+        raise ValueError(
+            f"pinned_fixed_chunk_attention_np requires real numeric q/k/v dtypes, "
+            f"got {q_arr.dtype}, {k_arr.dtype}, {v_arr.dtype}."
+        )
+    bsz, n_heads, q_len, head_dim = q_arr.shape
+    if head_dim <= 0 or n_heads <= 0:
+        raise ValueError(f"pinned_fixed_chunk_attention_np requires positive n_heads and head_dim, got ({n_heads}, {head_dim}).")
+    if k_arr.shape != v_arr.shape or k_arr.shape[0] != bsz or k_arr.shape[3] != head_dim:
+        raise ValueError(
+            f"pinned_fixed_chunk_attention_np k/v shape mismatch: q={q_arr.shape}, k={k_arr.shape}, v={v_arr.shape}."
+        )
+    if qpos_arr.ndim != 2 or qpos_arr.shape != (bsz, q_len):
+        raise ValueError(
+            f"q_positions shape {qpos_arr.shape} != expected ({bsz}, {q_len})."
+        )
+    if qpos_arr.dtype == np.bool_ or not np.issubdtype(qpos_arr.dtype, np.integer):
+        raise ValueError(
+            f"q_positions must have integer dtype (bool/float forbidden), got {qpos_arr.dtype}."
+        )
+    if qpos_arr.dtype.kind == "u" and qpos_arr.size > 0 and int(np.max(qpos_arr)) > ((1 << 63) - 1):
+        raise ValueError("q_positions unsigned integer exceeds signed int64 max (wraparound forbidden, `W06-A40-R2-F04`).")
+    qpos_i64 = qpos_arr.astype(np.int64, copy=False)
+    blk_kv = require_strict_int(block_kv, "block_kv", min_value=1)
+    n_kv_heads = k_arr.shape[1]
+    k_tot = k_arr.shape[2]
     if n_kv_heads <= 0 or n_heads % n_kv_heads != 0:
         raise ValueError(
             f"pinned_fixed_chunk_attention_np requires n_heads ({n_heads}) divisible by n_kv_heads ({n_kv_heads})."
         )
+    if attention_mask is not None:
+        am = np.asarray(attention_mask)
+        if am.shape != (bsz, k_tot):
+            raise ValueError(
+                f"attention_mask shape {am.shape} != expected ({bsz}, {k_tot})."
+            )
+        if am.dtype == np.bool_:
+            am_bin = am
+        elif am.dtype.kind in ("i", "u", "f"):
+            if am.dtype.kind == "f" and not np.all(np.isfinite(am)):
+                raise ValueError("attention_mask must contain strictly finite binary {0, 1} values (NaN/Inf forbidden).")
+            if not np.all((am == 0) | (am == 1)):
+                raise ValueError("attention_mask entries must be strictly binary {0, 1} or bool.")
+            am_bin = am == 1
+        else:
+            raise ValueError(f"attention_mask has unsupported dtype {am.dtype}; expected bool or binary {{0, 1}}.")
+        out_full = np.zeros((bsz, n_heads, q_len, head_dim), dtype=np.float32)
+        for b_i in range(bsz):
+            real_k = np.flatnonzero(am_bin[b_i])
+            if real_k.size == 0:
+                continue
+            k_comp = k_arr[b_i : b_i + 1, :, real_k, :]
+            v_comp = v_arr[b_i : b_i + 1, :, real_k, :]
+            raw_qpos = qpos_i64[b_i]
+            if position_space == "logical":
+                if q_len == k_tot:
+                    comp_qpos = raw_qpos[real_k]
+                    valid_real = comp_qpos >= 0
+                    if np.any(valid_real):
+                        active_idx = real_k[valid_real]
+                        out_row = pinned_fixed_chunk_attention_np(
+                            q_arr[b_i : b_i + 1, :, active_idx, :],
+                            k_comp,
+                            v_comp,
+                            comp_qpos[valid_real][None, :],
+                            block_kv=blk_kv,
+                            out_bf16=out_bf16,
+                            attention_mask=None,
+                            position_space="logical",
+                        )
+                        out_full[b_i : b_i + 1, :, active_idx, :] = out_row
+                else:
+                    valid_q = raw_qpos >= 0
+                    if np.any(valid_q):
+                        out_row = pinned_fixed_chunk_attention_np(
+                            q_arr[b_i : b_i + 1, :, valid_q, :],
+                            k_comp,
+                            v_comp,
+                            raw_qpos[valid_q][None, :],
+                            block_kv=blk_kv,
+                            out_bf16=out_bf16,
+                            attention_mask=None,
+                            position_space="logical",
+                        )
+                        out_full[b_i : b_i + 1, :, valid_q, :] = out_row
+            elif position_space == "physical":
+                if q_len == k_tot:
+                    comp_qpos = np.searchsorted(real_k, raw_qpos[real_k], side="right").astype(np.int64) - 1
+                    valid_real = comp_qpos >= 0
+                    if np.any(valid_real):
+                        active_idx = real_k[valid_real]
+                        out_row = pinned_fixed_chunk_attention_np(
+                            q_arr[b_i : b_i + 1, :, active_idx, :],
+                            k_comp,
+                            v_comp,
+                            comp_qpos[valid_real][None, :],
+                            block_kv=blk_kv,
+                            out_bf16=out_bf16,
+                            attention_mask=None,
+                            position_space="physical",
+                        )
+                        out_full[b_i : b_i + 1, :, active_idx, :] = out_row
+                else:
+                    comp_qpos = np.searchsorted(real_k, raw_qpos, side="right").astype(np.int64) - 1
+                    in_bounds = (raw_qpos >= 0) & (raw_qpos < k_tot)
+                    at_pad_key = np.zeros(q_len, dtype=bool)
+                    if np.any(in_bounds):
+                        at_pad_key[in_bounds] = ~am_bin[b_i, raw_qpos[in_bounds]]
+                    valid_q = (comp_qpos >= 0) & (~at_pad_key)
+                    if np.any(valid_q):
+                        out_row = pinned_fixed_chunk_attention_np(
+                            q_arr[b_i : b_i + 1, :, valid_q, :],
+                            k_comp,
+                            v_comp,
+                            comp_qpos[valid_q][None, :],
+                            block_kv=blk_kv,
+                            out_bf16=out_bf16,
+                            attention_mask=None,
+                            position_space="physical",
+                        )
+                        out_full[b_i : b_i + 1, :, valid_q, :] = out_row
+            elif q_len == k_tot:
+                real_qpos = raw_qpos[real_k]
+                if (
+                    real_k[0] > 0
+                    and np.array_equal(real_qpos, np.arange(real_k.size, dtype=np.int64))
+                    and int(real_qpos[0]) < int(real_k[0])
+                ):
+                    comp_qpos = real_qpos
+                else:
+                    comp_qpos = np.searchsorted(real_k, real_qpos, side="right").astype(np.int64) - 1
+                valid_real = comp_qpos >= 0
+                if np.any(valid_real):
+                    active_idx = real_k[valid_real]
+                    out_row = pinned_fixed_chunk_attention_np(
+                        q_arr[b_i : b_i + 1, :, active_idx, :],
+                        k_comp,
+                        v_comp,
+                        comp_qpos[valid_real][None, :],
+                        block_kv=blk_kv,
+                        out_bf16=out_bf16,
+                        attention_mask=None,
+                    )
+                    out_full[b_i : b_i + 1, :, active_idx, :] = out_row
+            else:
+                comp_qpos = np.searchsorted(real_k, raw_qpos, side="right").astype(np.int64) - 1
+                in_bounds = (raw_qpos >= 0) & (raw_qpos < k_tot)
+                at_pad_key = np.zeros(q_len, dtype=bool)
+                if np.any(in_bounds):
+                    at_pad_key[in_bounds] = ~am_bin[b_i, raw_qpos[in_bounds]]
+                valid_q = (comp_qpos >= 0) & (~at_pad_key)
+                if np.any(valid_q):
+                    out_row = pinned_fixed_chunk_attention_np(
+                        q_arr[b_i : b_i + 1, :, valid_q, :],
+                        k_comp,
+                        v_comp,
+                        comp_qpos[valid_q][None, :],
+                        block_kv=blk_kv,
+                        out_bf16=out_bf16,
+                        attention_mask=None,
+                    )
+                    out_full[b_i : b_i + 1, :, valid_q, :] = out_row
+        return out_full
     n_rep = n_heads // n_kv_heads
     scale = np.float32(1.0 / math.sqrt(head_dim))
 
-    qf = q.astype(np.float32)
-    kf = np.repeat(k_cache.astype(np.float32), n_rep, axis=1)
-    vf = np.repeat(v_cache.astype(np.float32), n_rep, axis=1)
+    qf = q_arr.astype(np.float32)
+    kf = np.repeat(k_arr.astype(np.float32), n_rep, axis=1)
+    vf = np.repeat(v_arr.astype(np.float32), n_rep, axis=1)
 
     m = np.full((bsz, n_heads, q_len), -np.inf, dtype=np.float32)
     seen_valid = np.zeros((bsz, n_heads, q_len), dtype=bool)
     l = np.zeros((bsz, n_heads, q_len), dtype=np.float32)
     acc = np.zeros((bsz, n_heads, q_len, head_dim), dtype=np.float32)
 
-    for k0 in range(0, k_tot, block_kv):
-        k1 = min(k0 + block_kv, k_tot)
+    for k0 in range(0, k_tot, blk_kv):
+        k1 = min(k0 + blk_kv, k_tot)
         kb = k1 - k0
         k_blk = kf[:, :, k0:k1, :]
         v_blk = vf[:, :, k0:k1, :]
-        if kb < block_kv:
-            pad_k = block_kv - kb
+        if kb < blk_kv:
+            pad_k = blk_kv - kb
             k_blk = np.pad(k_blk, ((0, 0), (0, 0), (0, pad_k), (0, 0)))
             v_blk = np.pad(v_blk, ((0, 0), (0, 0), (0, pad_k), (0, 0)))
 
-        k_idx = np.arange(k0, k0 + block_kv, dtype=np.int64)[None, None, None, :]
-        valid = (k_idx <= q_positions[:, None, :, None]) & (k_idx < k_tot)
+        k_idx = np.arange(k0, k0 + blk_kv, dtype=np.int64)[None, None, None, :]
+        valid = (k_idx <= qpos_i64[:, None, :, None]) & (k_idx < k_tot)
         has_valid = np.any(valid, axis=-1)
 
         dots = _tree_sum_last_np(qf[:, :, :, None, :] * k_blk[:, :, None, :, :]) * scale
@@ -922,12 +1354,29 @@ class CudaPinnedOps:
 
     def gemm(self, x: Any, weight: Any, bias: Optional[Any] = None) -> Any:
         torch = self.torch
+        if not isinstance(x, torch.Tensor) or not isinstance(weight, torch.Tensor):
+            raise TypeError("CudaPinnedOps.gemm requires torch.Tensor inputs for x and weight.")
+        if x.is_complex() or x.dtype == torch.bool or weight.is_complex() or weight.dtype == torch.bool:
+            raise ValueError("CudaPinnedOps.gemm requires real numeric non-boolean tensors.")
+        if x.ndim < 1 or weight.ndim != 2:
+            raise ValueError(f"CudaPinnedOps.gemm requires x.ndim >= 1 and weight.ndim == 2, got {tuple(x.shape)}, {tuple(weight.shape)}.")
         orig_shape = x.shape[:-1]
-        k_dim = x.shape[-1]
-        n_dim = weight.shape[0]
+        k_dim = int(x.shape[-1])
+        n_dim = int(weight.shape[0])
+        if int(weight.shape[1]) != k_dim or k_dim <= 0 or n_dim <= 0:
+            raise ValueError(f"CudaPinnedOps.gemm shape mismatch: x={tuple(x.shape)}, weight={tuple(weight.shape)}.")
+        if bias is not None:
+            if not isinstance(bias, torch.Tensor):
+                raise TypeError("CudaPinnedOps.gemm bias must be a torch.Tensor.")
+            if bias.is_complex() or bias.dtype == torch.bool:
+                raise ValueError("CudaPinnedOps.gemm bias must be real numeric non-boolean.")
+            if bias.ndim != 1 or int(bias.shape[0]) != n_dim:
+                raise ValueError(
+                    f"CudaPinnedOps.gemm requires 1D bias of shape ({n_dim},) for batch invariance, got {tuple(bias.shape)}."
+                )
         x2 = x.reshape(-1, k_dim).to(torch.bfloat16).contiguous()
         w2 = weight.to(torch.bfloat16).contiguous()
-        m_dim = x2.shape[0]
+        m_dim = int(x2.shape[0])
         if self._gemm_kernel is not None and x2.is_cuda:
             out = torch.empty((m_dim, n_dim), device=x2.device, dtype=torch.float32)
             bm, bn, bk = 16, 64, 32
@@ -957,31 +1406,151 @@ class CudaPinnedOps:
             out = out + bias.to(torch.float32)
         return out.reshape(orig_shape + (n_dim,))
 
+    def rmsnorm(
+        self,
+        x: Any,
+        weight: Any,
+        eps: float = 1e-6,
+        *,
+        out_bf16: bool = True,
+    ) -> Any:
+        """Batch-invariant pinned RMSNorm on PyTorch/CUDA (matching `pinned_rmsnorm_np`, `W06-A40-R2-F06`)."""
+        torch = self.torch
+        if type(out_bf16) is not bool:
+            raise ValueError("out_bf16 must be a literal bool.")
+        eps_v = require_finite_float(eps, "eps", min_value=0.0)
+        with np.errstate(over="ignore"):
+            eps_f32 = np.float32(eps_v)
+        if not np.isfinite(eps_f32) or (eps_v > 0.0 and eps_f32 == np.float32(0.0)):
+            raise ValueError(f"CudaPinnedOps.rmsnorm: eps={eps_v!r} invalid in float32.")
+        if not isinstance(x, torch.Tensor) or not isinstance(weight, torch.Tensor):
+            raise TypeError("CudaPinnedOps.rmsnorm requires torch.Tensor inputs.")
+        if x.is_complex() or x.dtype == torch.bool or weight.is_complex() or weight.dtype == torch.bool:
+            raise ValueError("CudaPinnedOps.rmsnorm requires real numeric non-boolean tensors.")
+        if x.ndim < 1 or int(x.shape[-1]) <= 0:
+            raise ValueError(f"CudaPinnedOps.rmsnorm requires x.ndim >= 1 and d > 0, got {tuple(x.shape)}.")
+        d = int(x.shape[-1])
+        if weight.ndim != 1 or int(weight.shape[0]) != d:
+            raise ValueError(f"CudaPinnedOps.rmsnorm weight shape {tuple(weight.shape)} != ({d},).")
+        orig_shape = x.shape
+        x2 = x.reshape(-1, d).to(torch.float32).contiguous()
+        w2 = weight.to(torch.float32).contiguous()
+        m_rows = int(x2.shape[0])
+        eps_t = float(eps_f32)
+        row_max = torch.max(torch.abs(x2), dim=-1).values
+        need_down = torch.isfinite(row_max) & (row_max > 1e15)
+        need_up = (
+            torch.isfinite(row_max)
+            & (row_max > 0.0)
+            & (row_max < 1e-15)
+            & ((eps_t == 0.0) | (row_max >= (math.sqrt(eps_t) * 1e-4)))
+        )
+        need_scale = need_down | need_up
+        has_extreme = bool(torch.any(need_scale).item())
+        if self._rms_kernel is not None and x2.is_cuda and d <= 8192 and not has_extreme:
+            block_d = 1 << (d - 1).bit_length()
+            y2 = torch.empty_like(x2)
+            self._rms_kernel[(m_rows,)](
+                x2, w2, y2, x2.stride(0), y2.stride(0), d, eps_t, BLOCK_D=block_d
+            )
+        else:
+            if has_extreme:
+                safe_max = torch.where(need_scale, row_max, torch.ones_like(row_max))
+                _, exp_max = torch.frexp(safe_max)
+                scale_exp = torch.clamp(-exp_max.to(torch.int32), min=-126, max=126)
+                if eps_t > 0.0:
+                    _, exp_eps = math.frexp(eps_t)
+                    max_up_exp = int((120 - int(exp_eps)) // 2)
+                    scale_exp = torch.clamp(scale_exp, max=max_up_exp)
+                scale = torch.where(
+                    need_scale,
+                    torch.ldexp(torch.ones_like(safe_max), scale_exp),
+                    torch.ones_like(safe_max),
+                ).to(torch.float32)
+                x_eff = x2 * scale[:, None]
+                eps_eff: Any = 0.0 if eps_t == 0.0 else ((eps_t * scale) * scale)
+            else:
+                x_eff = x2
+                eps_eff = eps_t
+            p2 = 1 << (d - 1).bit_length()
+            sq = x_eff * x_eff
+            if p2 != d:
+                pad = torch.full((m_rows, p2 - d), -0.0, device=x2.device, dtype=torch.float32)
+                cur = torch.cat([sq, pad], dim=-1)
+            else:
+                cur = sq
+            while cur.shape[-1] > 1:
+                cur = cur[..., 0::2] + cur[..., 1::2]
+            ss = cur[..., 0]
+            rstd = torch.rsqrt(ss / float(d) + eps_eff)
+            y2 = (x_eff * rstd[:, None]) * w2[None, :]
+        out = y2.reshape(orig_shape)
+        return out.to(torch.bfloat16).to(torch.float32) if out_bf16 else out
+
 
 def compute_engine_source_tree_sha256() -> str:
-    """Deterministic LF-normalized, length-prefixed SHA-256 over the entire `jubilee_ai` Python source tree."""
+    """Deterministic recursive raw-byte SHA-256 over ALL source/extension/data files in `jubilee_ai`.
+
+    Hardened against subpackage `.py` backdoors (`2.9a`), compiled `.pyd`/`.so`/`.cu`/`.pth`/top-level `.pyc`
+    shadowing (`2.9b`), CRLF/LF string-literal collisions (`2.9c`), directory-named `*.py` DoS (`2.9d`),
+    volatile `__pycache__/*.pyc` nondeterminism, and POSIX symlinked/junctioned subpackages (`W06-A41-F08`, `B06-F09`).
+    """
     pkg_dir = Path(__file__).resolve().parent
     h = hashlib.sha256()
-    h.update(b"JUBILEE_SOURCE_TREE_V2")
-    py_files = sorted(pkg_dir.glob("*.py"))
-    h.update(len(py_files).to_bytes(4, "little"))
-    for py_path in py_files:
-        name_b = py_path.name.encode("utf-8")
-        content_b = py_path.read_bytes().replace(b"\r\n", b"\n")
-        h.update(len(name_b).to_bytes(4, "little"))
-        h.update(name_b)
+    h.update(b"JUBILEE_SOURCE_TREE_V3")
+    collected: List[Tuple[str, Optional[Path], Optional[bytes]]] = []
+    seen_dirs: set[Tuple[int, int]] = set()
+    for root_str, dirnames, filenames in os.walk(pkg_dir, followlinks=True):
+        root_p = Path(root_str)
+        try:
+            st = root_p.stat()
+            dir_key = (int(st.st_dev), int(st.st_ino))
+            if dir_key != (0, 0):
+                if dir_key in seen_dirs:
+                    rel_alias = root_p.relative_to(pkg_dir).as_posix()
+                    try:
+                        resolved_p = root_p.resolve()
+                        try:
+                            target_rel = resolved_p.relative_to(pkg_dir).as_posix()
+                        except ValueError:
+                            target_rel = resolved_p.as_posix()
+                    except OSError:
+                        target_rel = "<unresolved>"
+                    alias_marker = f"DIR_ALIAS:{rel_alias}->{target_rel}".encode("utf-8")
+                    collected.append((f"{rel_alias}\x00__DIR_ALIAS__", None, alias_marker))
+                    dirnames[:] = []
+                    continue
+                seen_dirs.add(dir_key)
+        except OSError:
+            if root_p != pkg_dir:
+                rel_bad = root_p.relative_to(pkg_dir).as_posix()
+                collected.append((f"{rel_bad}\x00__DIR_UNSTATTABLE__", None, b"DIR_UNSTATTABLE"))
+            dirnames[:] = []
+            continue
+        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+        for fn in sorted(filenames):
+            fp = root_p / fn
+            if fp.is_file():
+                rel_posix = fp.relative_to(pkg_dir).as_posix()
+                collected.append((rel_posix, fp, None))
+    collected.sort(key=lambda item: item[0])
+    h.update(len(collected).to_bytes(4, "little"))
+    for rel_posix, f_path, inline_b in collected:
+        rel_b = rel_posix.encode("utf-8")
+        content_b = inline_b if inline_b is not None else f_path.read_bytes()  # type: ignore[union-attr]
+        h.update(len(rel_b).to_bytes(4, "little"))
+        h.update(rel_b)
         h.update(len(content_b).to_bytes(8, "little"))
         h.update(content_b)
     return h.hexdigest()
 
 
 def compute_kernel_source_sha256() -> str:
-    """Cryptographic SHA-256 anchor over ALL security-critical `jubilee_ai` source modules (`NEG_02`).
+    """Cryptographic SHA-256 anchor over ALL files under `jubilee_ai/**` (`NEG_02`).
 
-    Hashes every `.py` module in `jubilee_ai` (`silicon.py`, `router.py`, `data_plane.py`,
-    `audit_ledger.py`, `evidence.py`, `hf_wrapper.py`, `kleisli.py`, `cli.py`, `_wal_crash_worker.py`,
-    `__init__.py`) so tampering with ANY kernel helper, router, ledger, or receipt auditor invalidates
-    the anchor immediately.
+    Recursively hashes every `.py`, `.pyd`, `.so`, `.cu`, `.pth`, `.pyc`, and data file inside
+    `jubilee_ai/` with raw bytes (no CRLF folding) so tampering with ANY module, subpackage, or
+    extension immediately invalidates the anchor.
     """
     return compute_engine_source_tree_sha256()
 
@@ -989,6 +1558,18 @@ def compute_kernel_source_sha256() -> str:
 # =============================================================================
 # 3. FORKKV SELECTIVE KV REPLAY + 6-LANE CAUSAL SEGMENT PROVENANCE (C.3 & OURS-G)
 # =============================================================================
+
+def _require_skill_id_collection(val: Any, name: str) -> Tuple[str, ...]:
+    """Validate a skill-ID iterable and reject bare `str`/`bytes` smuggling (`VF-0322`)."""
+    if isinstance(val, (str, bytes, bytearray)):
+        raise TypeError(f"{name} must be an iterable of skill_id strings, not bare {type(val).__name__}.")
+    out: List[str] = []
+    for elem in val:
+        if not isinstance(elem, str) or not elem:
+            raise TypeError(f"{name} elements must be non-empty str, got {type(elem).__name__}.")
+        out.append(elem)
+    return tuple(out)
+
 
 @dataclass(frozen=True)
 class KVSegmentProvenance:
@@ -1014,6 +1595,94 @@ class KVSegmentProvenance:
     hop_fuel: Optional[int] = None
     lane_caps: Tuple[Tuple[str, int], ...] = ()
     bridge_token_id: Optional[int] = None
+    skill_digests: Tuple[Tuple[str, str], ...] = ()
+    l_star: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        sp = require_strict_int(self.start_pos, "KVSegmentProvenance.start_pos", min_value=0)
+        ep = require_strict_int(self.end_pos, "KVSegmentProvenance.end_pos", min_value=sp)
+        object.__setattr__(self, "start_pos", sp)
+        object.__setattr__(self, "end_pos", ep)
+        if not isinstance(self.entry_query_text, str):
+            raise TypeError(f"entry_query_text must be str, got {type(self.entry_query_text).__name__}.")
+        if type(self.safety_vetoed) is not bool:
+            raise TypeError(f"safety_vetoed must be bool, got {type(self.safety_vetoed).__name__}.")
+        # `visited_before` holds query-state strings (may include empty string `""`, `W06-A40-R2-F05`)
+        if isinstance(self.visited_before, (str, bytes, bytearray)):
+            raise TypeError(f"visited_before must be an iterable of str, not bare {type(self.visited_before).__name__}.")
+        vb_list: List[str] = []
+        for elem in self.visited_before:
+            if not isinstance(elem, str):
+                raise TypeError(f"visited_before elements must be str, got {type(elem).__name__}.")
+            vb_list.append(elem)
+        vb = tuple(vb_list)
+        anc = frozenset(_require_skill_id_collection(self.ancestors, "ancestors"))
+        ans = _require_skill_id_collection(self.active_non_safety, "active_non_safety")
+        veto = _require_skill_id_collection(self.vetoing_skills, "vetoing_skills")
+        if isinstance(self.active_by_lane, (str, bytes, bytearray)):
+            raise TypeError("active_by_lane must be a sequence of (lane, skill_ids) pairs, not bare text/bytes.")
+        norm_by_lane: List[Tuple[str, Tuple[str, ...]]] = []
+        for pair in self.active_by_lane:
+            if not isinstance(pair, (tuple, list)) or len(pair) != 2:
+                raise TypeError("active_by_lane items must be (lane_name, skill_ids) 2-tuples.")
+            lk, sids = pair
+            if not isinstance(lk, str):
+                raise TypeError(f"active_by_lane key must be str, got {type(lk).__name__}.")
+            norm_by_lane.append((lk, _require_skill_id_collection(sids, f"active_by_lane[{lk!r}]")))
+        norm_digests: List[Tuple[str, str]] = []
+        seen_dig_keys: Set[str] = set()
+        if isinstance(self.skill_digests, (str, bytes, bytearray)):
+            raise TypeError("skill_digests must be a sequence of (skill_id, digest) pairs.")
+        for item in self.skill_digests:
+            if not isinstance(item, (tuple, list)) or len(item) != 2:
+                raise TypeError("skill_digests items must be (skill_id, digest) 2-tuples.")
+            sk, dg = item
+            if not isinstance(sk, str) or not sk or not isinstance(dg, str) or not dg:
+                raise TypeError("skill_digests entries must be non-empty (str, str).")
+            if sk in seen_dig_keys:
+                raise ValueError(f"Duplicate skill_id {sk!r} in skill_digests.")
+            seen_dig_keys.add(sk)
+            norm_digests.append((sk, dg))
+        # Coerce mutable token lists & lane_caps to immutable tuples (`W06-A40-R2-F05`)!
+        if isinstance(self.prompt_token_ids, (str, bytes, bytearray)):
+            raise TypeError("prompt_token_ids must be an iterable of int, not text/bytes.")
+        p_toks = tuple(require_strict_int(t, "prompt_token_ids[]") for t in self.prompt_token_ids)
+        if isinstance(self.emitted_token_ids, (str, bytes, bytearray)):
+            raise TypeError("emitted_token_ids must be an iterable of int, not text/bytes.")
+        e_toks = tuple(require_strict_int(t, "emitted_token_ids[]") for t in self.emitted_token_ids)
+        if isinstance(self.lane_caps, (str, bytes, bytearray)):
+            raise TypeError("lane_caps must be a sequence of (lane, cap) pairs.")
+        norm_lane_caps: List[Tuple[str, int]] = []
+        for lc in self.lane_caps:
+            if not isinstance(lc, (tuple, list)) or len(lc) != 2:
+                raise TypeError("lane_caps items must be (str, int) 2-tuples.")
+            lc_k, lc_v = lc
+            if not isinstance(lc_k, str):
+                raise TypeError("lane_caps key must be str.")
+            norm_lane_caps.append((lc_k, require_strict_int(lc_v, f"lane_caps[{lc_k!r}]", min_value=0)))
+        object.__setattr__(self, "visited_before", vb)
+        object.__setattr__(self, "ancestors", anc)
+        object.__setattr__(self, "active_non_safety", ans)
+        object.__setattr__(self, "vetoing_skills", veto)
+        object.__setattr__(self, "active_by_lane", tuple(norm_by_lane))
+        object.__setattr__(self, "skill_digests", tuple(sorted(norm_digests)))
+        object.__setattr__(self, "prompt_token_ids", p_toks)
+        object.__setattr__(self, "emitted_token_ids", e_toks)
+        object.__setattr__(self, "lane_caps", tuple(norm_lane_caps))
+        if self.requested_max_new_tokens is not None:
+            object.__setattr__(
+                self,
+                "requested_max_new_tokens",
+                require_strict_int(self.requested_max_new_tokens, "requested_max_new_tokens", min_value=0),
+            )
+        object.__setattr__(self, "hop_index", require_strict_int(self.hop_index, "hop_index", min_value=0))
+        if self.hop_fuel is not None:
+            object.__setattr__(self, "hop_fuel", require_strict_int(self.hop_fuel, "hop_fuel", min_value=0))
+        if self.bridge_token_id is not None:
+            object.__setattr__(self, "bridge_token_id", require_strict_int(self.bridge_token_id, "bridge_token_id"))
+        if self.l_star is not None:
+            # Allow `l_star = -1` (all layers plastic / no frozen prefix, `W06-A40-R2-F05`)!
+            object.__setattr__(self, "l_star", require_strict_int(self.l_star, "l_star", min_value=-1))
 
     @classmethod
     def from_gate_decision(
@@ -1032,42 +1701,61 @@ class KVSegmentProvenance:
         hop_fuel: Optional[int] = None,
         lane_caps: Sequence[Tuple[str, int]] = (),
         bridge_token_id: Optional[int] = None,
+        skill_digests: Sequence[Tuple[str, str]] = (),
+        l_star: Optional[int] = None,
     ) -> "KVSegmentProvenance":
         """Build a 6-lane provenance record directly from `MultiLaneGateDecision`.
 
         Tracks ALL 6 lanes (`SAFETY` via `vetoing_skills` + `CONTENT`, `DOMAIN`,
         `FORMAT`, `STYLE`, `TOOL` via `active_non_safety` and `active_by_lane`).
         """
-        vetoing = tuple(str(s) for s in getattr(decision, "vetoing_skills", ()))
-        non_safety = tuple(str(s) for s in getattr(decision, "active_non_safety", ()))
+        vetoing = _require_skill_id_collection(getattr(decision, "vetoing_skills", ()), "decision.vetoing_skills")
+        non_safety = _require_skill_id_collection(getattr(decision, "active_non_safety", ()), "decision.active_non_safety")
         raw_by_lane = getattr(decision, "active_by_lane", {}) or {}
+        if not isinstance(raw_by_lane, dict):
+            raise TypeError(f"decision.active_by_lane must be a dict, got {type(raw_by_lane).__name__}.")
         by_lane_items: List[Tuple[str, Tuple[str, ...]]] = []
         lane_union: set[str] = set(vetoing) | set(non_safety)
         for lane_key in sorted(raw_by_lane.keys()):
-            sids = tuple(str(s) for s in raw_by_lane[lane_key])
+            sids = _require_skill_id_collection(raw_by_lane[lane_key], f"decision.active_by_lane[{lane_key!r}]")
             by_lane_items.append((str(lane_key), sids))
             lane_union.update(sids)
         safety_vetoed = bool(getattr(decision, "safety_vetoed", False))
+        sp_i = require_strict_int(start_pos, "start_pos", min_value=0)
+        ep_i = require_strict_int(end_pos, "end_pos", min_value=sp_i)
+        if isinstance(visited_before, (str, bytes, bytearray)):
+            raise TypeError(
+                f"visited_before must be an iterable of str, not bare {type(visited_before).__name__}."
+            )
+        vb_list: List[str] = []
+        for elem in visited_before:
+            if not isinstance(elem, str):
+                raise TypeError(f"visited_before elements must be str, got {type(elem).__name__}.")
+            vb_list.append(elem)
         return cls(
-            start_pos=int(start_pos),
-            end_pos=int(end_pos),
+            start_pos=sp_i,
+            end_pos=ep_i,
             entry_query_text=str(entry_query_text),
-            visited_before=tuple(str(v) for v in visited_before),
+            visited_before=tuple(vb_list),
             ancestors=frozenset(lane_union),
             active_non_safety=() if safety_vetoed else non_safety,
             active_by_lane=tuple(by_lane_items),
             safety_vetoed=safety_vetoed,
             vetoing_skills=vetoing,
-            prompt_token_ids=tuple(int(t) for t in prompt_token_ids),
-            emitted_token_ids=tuple(int(t) for t in emitted_token_ids),
+            prompt_token_ids=tuple(require_strict_int(t, "prompt_token_ids[]") for t in prompt_token_ids),
+            emitted_token_ids=tuple(require_strict_int(t, "emitted_token_ids[]") for t in emitted_token_ids),
             requested_max_new_tokens=(
-                int(requested_max_new_tokens) if requested_max_new_tokens is not None else None
+                require_strict_int(requested_max_new_tokens, "requested_max_new_tokens", min_value=0)
+                if requested_max_new_tokens is not None
+                else None
             ),
             routing_mode=str(routing_mode),
-            hop_index=int(hop_index),
-            hop_fuel=int(hop_fuel) if hop_fuel is not None else None,
-            lane_caps=tuple((str(k), int(v)) for k, v in lane_caps),
-            bridge_token_id=int(bridge_token_id) if bridge_token_id is not None else None,
+            hop_index=require_strict_int(hop_index, "hop_index", min_value=0),
+            hop_fuel=require_strict_int(hop_fuel, "hop_fuel", min_value=0) if hop_fuel is not None else None,
+            lane_caps=tuple((str(k), require_strict_int(v, "lane_caps[]", min_value=0)) for k, v in lane_caps),
+            bridge_token_id=require_strict_int(bridge_token_id, "bridge_token_id") if bridge_token_id is not None else None,
+            skill_digests=tuple(skill_digests),
+            l_star=l_star,
         )
 
     def lanes_dict(self) -> Dict[str, Tuple[str, ...]]:
@@ -1077,7 +1765,7 @@ class KVSegmentProvenance:
         """Trim a partially-overlapping segment `[start_pos, end_pos)` to `[start_pos, new_end_pos)`
         while preserving its 6-lane provenance over the surviving prefix tokens.
         """
-        clipped = max(self.start_pos, min(int(new_end_pos), self.end_pos))
+        clipped = max(self.start_pos, min(require_strict_int(new_end_pos, "new_end_pos"), self.end_pos))
         keep_len = clipped - self.start_pos
         p_keep = min(len(self.prompt_token_ids), keep_len)
         e_keep = max(0, keep_len - p_keep)
@@ -1098,7 +1786,9 @@ class KVSegmentProvenance:
             hop_index=self.hop_index,
             hop_fuel=self.hop_fuel,
             lane_caps=self.lane_caps,
-            bridge_token_id=self.bridge_token_id if keep_len > 0 else None,
+            bridge_token_id=self.bridge_token_id if (keep_len > 0 and clipped == self.end_pos) else None,
+            skill_digests=self.skill_digests,
+            l_star=self.l_star,
         )
 
 
@@ -1118,43 +1808,89 @@ def _hash_ndarray_framed(
     tag: bytes,
     arr: np.ndarray,
     *,
-    dtype: Any,
+    dtype: Any = None,
     normalize_signed_zero: bool = False,
 ) -> None:
-    a = np.ascontiguousarray(arr, dtype=dtype)
-    if normalize_signed_zero and np.issubdtype(a.dtype, np.floating):
-        if np.any(a == 0.0):
-            a = a.copy()
+    """Bijective raw-bit framed array hash preserving exact dtype & 0-D/N-D shape (`BUG-4A/B`).
+
+    Never silently downcasts `float64`/`int64`/`complex64` to `float32`; rejects `dtype=object`
+    and non-finite `NaN`/`±Inf`, normalizes `-0.0 -> +0.0` when requested, and canonicalizes
+    endianness to little-endian (`<`).
+    """
+    if not isinstance(arr, np.ndarray):
+        _scan_python_seq_for_forbidden(arr, "_hash_ndarray_framed", allow_bool=False, seen=set())
+    raw_in = np.asarray(arr)
+    if raw_in.dtype.hasobject or raw_in.dtype == np.bool_ or raw_in.dtype.kind not in ("f", "i", "u"):
+        raise ValueError(
+            f"_hash_ndarray_framed requires real/integer numeric dtype (forbids object/bool/datetime/structured/string/complex), "
+            f"got {raw_in.dtype}."
+        )
+    orig_ndim = int(raw_in.ndim)
+    orig_shape = tuple(int(d) for d in raw_in.shape)
+    a = np.array(raw_in, dtype=(raw_in.dtype if dtype is None else dtype), copy=True, order="C")
+    if np.issubdtype(a.dtype, np.floating):
+        if not np.all(np.isfinite(a)):
+            raise ValueError("_hash_ndarray_framed forbids non-finite NaN/Inf floating tensors.")
+        if normalize_signed_zero and np.any(a == 0.0):
             a[a == 0.0] = a.dtype.type(0.0)
+    le_dt = a.dtype if a.dtype.itemsize <= 1 else a.dtype.newbyteorder("<")
+    if a.dtype != le_dt:
+        a = np.array(a.astype(le_dt), copy=False, order="C")
+    dt_bytes = le_dt.str.encode("ascii")
     raw = a.tobytes()
     h.update(_u64_le(len(tag)))
     h.update(tag)
-    h.update(_u64_le(a.ndim))
-    for dim in a.shape:
+    h.update(_u64_le(len(dt_bytes)))
+    h.update(dt_bytes)
+    h.update(_u64_le(orig_ndim))
+    for dim in orig_shape:
         h.update(_u64_le(dim))
     h.update(_u64_le(len(raw)))
     h.update(raw)
 
 
-def _hash_kv_layers_framed(h: Any, layers: Sequence[Tuple[np.ndarray, np.ndarray]]) -> None:
-    _hash_bytes_framed(h, b"SECTION", b"KV_LAYERS_V2")
+def _hash_kv_layers_framed(h: Any, layers: Sequence[Optional[Tuple[np.ndarray, np.ndarray]]]) -> None:
+    _hash_bytes_framed(h, b"SECTION", b"KV_LAYERS_V3")
     h.update(_u64_le(len(layers)))
-    for l_idx, (k, v) in enumerate(layers):
+    expected_b: Optional[int] = None
+    for l_idx, pair in enumerate(layers):
         h.update(_u64_le(l_idx))
-        _hash_ndarray_framed(h, b"K", k, dtype=np.float32, normalize_signed_zero=True)
-        _hash_ndarray_framed(h, b"V", v, dtype=np.float32, normalize_signed_zero=True)
+        if pair is None:
+            _hash_bytes_framed(h, b"LAYER_NONE", b"1")
+            continue
+        if not isinstance(pair, tuple) or len(pair) != 2:
+            raise ValueError(f"_hash_kv_layers_framed: layer {l_idx} must be a (K, V) 2-tuple or None.")
+        k, v = pair
+        k_arr = np.asarray(k)
+        v_arr = np.asarray(v)
+        if k_arr.ndim != 4 or v_arr.ndim != 4 or k_arr.shape != v_arr.shape:
+            raise ValueError(
+                f"_hash_kv_layers_framed: layer {l_idx} requires matching 4D [B, H_kv, T, D] K/V tensors, "
+                f"got {k_arr.shape} vs {v_arr.shape}."
+            )
+        if k_arr.dtype == np.bool_ or v_arr.dtype == np.bool_:
+            raise ValueError(f"_hash_kv_layers_framed: layer {l_idx} forbids boolean K/V tensors.")
+        if expected_b is None:
+            expected_b = int(k_arr.shape[0])
+        elif int(k_arr.shape[0]) != expected_b:
+            raise ValueError(
+                f"_hash_kv_layers_framed: layer {l_idx} batch dim {k_arr.shape[0]} != {expected_b}."
+            )
+        _hash_ndarray_framed(h, b"K", k_arr, dtype=None, normalize_signed_zero=True)
+        _hash_ndarray_framed(h, b"V", v_arr, dtype=None, normalize_signed_zero=True)
 
 
 def _segments_canonical_payload(segments: Sequence[KVSegmentProvenance]) -> List[Dict[str, Any]]:
-    return [
-        {
+    rows: List[Dict[str, Any]] = []
+    for s in segments:
+        entry: Dict[str, Any] = {
             "start_pos": s.start_pos,
             "end_pos": s.end_pos,
             "entry_query_text": s.entry_query_text,
             "visited_before": list(s.visited_before),
             "ancestors": sorted(s.ancestors),
             "active_non_safety": list(s.active_non_safety),
-            "active_by_lane": [[k_l, list(v_l)] for k_l, v_l in s.active_by_lane],
+            "active_by_lane": [[k_l, list(v_l)] for k_l, v_l in sorted(s.active_by_lane, key=lambda kv: kv[0])],
             "safety_vetoed": s.safety_vetoed,
             "vetoing_skills": list(s.vetoing_skills),
             "prompt_token_ids": list(s.prompt_token_ids),
@@ -1163,22 +1899,30 @@ def _segments_canonical_payload(segments: Sequence[KVSegmentProvenance]) -> List
             "routing_mode": s.routing_mode,
             "hop_index": s.hop_index,
             "hop_fuel": s.hop_fuel,
-            "lane_caps": [[k_c, v_c] for k_c, v_c in s.lane_caps],
+            "lane_caps": [[k_c, v_c] for k_c, v_c in sorted(s.lane_caps, key=lambda kv: kv[0])],
             "bridge_token_id": s.bridge_token_id,
         }
-        for s in segments
-    ]
+        if s.skill_digests:
+            entry["skill_digests"] = [[k_d, v_d] for k_d, v_d in sorted(s.skill_digests)]
+        if s.l_star is not None:
+            entry["l_star"] = int(s.l_star)
+        rows.append(entry)
+    return rows
 
 
-@dataclass
+@dataclass(frozen=True)
 class ForkKVCache:
-    """Per-layer KV cache supporting exact truncation at excision boundary `t0`,
-    6-lane causal segment provenance (`KVSegmentProvenance`), and selective replay.
+    """Per-layer immutable KV cache supporting exact truncation at excision boundary `t0`,
+    6-lane causal segment provenance (`KVSegmentProvenance`), hybrid `None` layers,
+    sliding-window eviction boundary enforcement (`Seven.ring_no_inverse`), and selective replay.
     """
 
-    layers: List[Tuple[np.ndarray, np.ndarray]]   # each (K, V) shaped [B, H_kv, T, D]
+    layers: Tuple[Any, ...]                       # each (K, V) shaped [B, H_kv, T_l, D] or None (hybrid/SSM)
     token_ids: np.ndarray                         # [B, T] int64
     segments: Tuple[KVSegmentProvenance, ...] = ()
+    sliding_window_layers: Tuple[int, ...] = ()
+    sliding_window_size: Optional[int] = None
+    per_layer_seen_tokens: Tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.token_ids, np.ndarray) or self.token_ids.ndim != 2:
@@ -1186,41 +1930,146 @@ class ForkKVCache:
                 f"ForkKVCache.token_ids must be a 2D numpy ndarray [B, T], "
                 f"got {type(self.token_ids).__name__} with ndim={getattr(self.token_ids, 'ndim', None)}."
             )
+        if self.token_ids.dtype == np.bool_ or not np.issubdtype(self.token_ids.dtype, np.integer):
+            raise ValueError(
+                f"ForkKVCache.token_ids must have integer dtype (bool/float forbidden), got {self.token_ids.dtype}."
+            )
+        # Bytes-backed immutable view defeats both view aliasing and `setflags(write=True)` (`VF-0087`, `B04-F17`)
+        tok_c = np.array(self.token_ids, copy=True, order="C")
+        tok_ro = np.frombuffer(tok_c.tobytes(), dtype=tok_c.dtype).reshape(tok_c.shape)
+        object.__setattr__(self, "token_ids", tok_ro)
+
         bsz, seq_t = int(self.token_ids.shape[0]), int(self.token_ids.shape[1])
+        sw_layers_tup = tuple(require_strict_int(x, "sliding_window_layers[]", min_value=0) for x in self.sliding_window_layers)
+        object.__setattr__(self, "sliding_window_layers", sw_layers_tup)
+        sw_cap = (
+            require_strict_int(self.sliding_window_size, "sliding_window_size", min_value=1)
+            if self.sliding_window_size is not None
+            else None
+        )
+        object.__setattr__(self, "sliding_window_size", sw_cap)
+        seen_tup = tuple(require_strict_int(x, "per_layer_seen_tokens[]", min_value=0) for x in self.per_layer_seen_tokens)
+        object.__setattr__(self, "per_layer_seen_tokens", seen_tup)
+        segs_tup = tuple(self.segments)
+        object.__setattr__(self, "segments", segs_tup)
+
+        sw_set = set(sw_layers_tup)
+        immut_layers: List[Any] = []
         for l_idx, pair in enumerate(self.layers):
+            if pair is None:
+                immut_layers.append(None)
+                continue
             if not isinstance(pair, tuple) or len(pair) != 2:
-                raise ValueError(f"ForkKVCache.layers[{l_idx}] must be a (K, V) 2-tuple.")
+                raise ValueError(f"ForkKVCache.layers[{l_idx}] must be a (K, V) 2-tuple or None.")
             k, v = pair
             if not isinstance(k, np.ndarray) or not isinstance(v, np.ndarray) or k.ndim != 4 or v.ndim != 4:
                 raise ValueError(
                     f"ForkKVCache.layers[{l_idx}] K/V must be 4D ndarrays [B, H_kv, T, D], "
                     f"got shapes {getattr(k, 'shape', None)} and {getattr(v, 'shape', None)}."
                 )
+            for lbl, ten in (("K", k), ("V", v)):
+                if ten.dtype.hasobject or ten.dtype == np.bool_ or ten.dtype.kind not in ("f", "i", "u"):
+                    raise ValueError(
+                        f"ForkKVCache.layers[{l_idx}] {lbl} has forbidden dtype {ten.dtype} "
+                        f"(only finite real/integer numeric dtypes permitted)."
+                    )
+                if np.issubdtype(ten.dtype, np.floating) and not np.all(np.isfinite(ten)):
+                    raise ValueError(f"ForkKVCache.layers[{l_idx}] {lbl} contains non-finite NaN/Inf values.")
             if k.shape != v.shape:
                 raise ValueError(
                     f"ForkKVCache.layers[{l_idx}] K/V shape mismatch: {k.shape} != {v.shape}."
                 )
-            if int(k.shape[0]) != bsz or int(k.shape[2]) != seq_t:
+            if int(k.shape[0]) != bsz:
+                raise ValueError(
+                    f"ForkKVCache.layers[{l_idx}] batch {k.shape[0]} mismatches token_ids B={bsz}."
+                )
+            k_len = int(k.shape[2])
+            if l_idx in sw_set and sw_cap is not None and sw_cap > 0:
+                if seq_t == 0:
+                    if k_len != 0:
+                        raise ValueError(f"ForkKVCache.layers[{l_idx}] sliding-window length {k_len} != 0 for empty seq_len.")
+                elif k_len <= 0 or k_len > min(seq_t, sw_cap):
+                    raise ValueError(
+                        f"ForkKVCache.layers[{l_idx}] sliding-window length {k_len} invalid for seq_len={seq_t}, W={sw_cap}."
+                    )
+            elif k_len != seq_t:
                 raise ValueError(
                     f"ForkKVCache.layers[{l_idx}] shape {k.shape} mismatches token_ids shape {self.token_ids.shape} "
                     f"(expected B={bsz}, T={seq_t})."
                 )
+            k_c = np.array(k, copy=True, order="C")
+            v_c = np.array(v, copy=True, order="C")
+            k_ro = np.frombuffer(k_c.tobytes(), dtype=k_c.dtype).reshape(k_c.shape)
+            v_ro = np.frombuffer(v_c.tobytes(), dtype=v_c.dtype).reshape(v_c.shape)
+            immut_layers.append((k_ro, v_ro))
+        object.__setattr__(self, "layers", tuple(immut_layers))
+        # Validate monotonic non-overlapping causal segment bounds (`CRUCIBLE-04` 2C-3)
+        prev_end = 0
+        for s_i, seg in enumerate(self.segments):
+            if seg.start_pos < 0 or seg.end_pos < seg.start_pos or seg.end_pos > seq_t:
+                raise ValueError(
+                    f"ForkKVCache.segments[{s_i}] bounds [{seg.start_pos}, {seg.end_pos}) "
+                    f"out of range for seq_len={seq_t}."
+                )
+            if seg.start_pos < prev_end:
+                raise ValueError(
+                    f"ForkKVCache.segments[{s_i}] start_pos={seg.start_pos} overlaps or precedes "
+                    f"previous segment end_pos={prev_end}."
+                )
+            prev_end = seg.end_pos
 
     @property
     def seq_len(self) -> int:
         return int(self.token_ids.shape[1])
 
+    def has_evicted_sliding_window(self) -> bool:
+        """Return True iff any sliding-window layer has evicted tokens (`k.shape[2] < seq_len`)."""
+        if not self.sliding_window_layers:
+            return False
+        for l_idx in self.sliding_window_layers:
+            if 0 <= l_idx < len(self.layers) and self.layers[l_idx] is not None:
+                if int(self.layers[l_idx][0].shape[2]) < self.seq_len:
+                    return True
+        return False
+
+    def can_reuse_prefix_at(self, boundary_t0: int) -> bool:
+        """Pillar 5.2 (`Seven.ring_no_inverse`): prefix reuse at `0 < t0 < seq_len` is sound ONLY
+        when `0 <= t0 <= seq_len` AND every sliding-window layer still retains all required positions."""
+        if isinstance(boundary_t0, bool) or not isinstance(boundary_t0, (int, np.integer)):
+            return False
+        t0 = int(boundary_t0)
+        if t0 < 0 or t0 > self.seq_len:
+            return False
+        if t0 == 0 or t0 == self.seq_len:
+            return True
+        return not self.has_evicted_sliding_window()
+
+    @staticmethod
+    def _segment_all_skills(seg: KVSegmentProvenance) -> Set[str]:
+        """Collect ALL skill IDs referenced in ANY provenance field of `seg` (including `skill_digests`, `W06-A40-R2-F05`)."""
+        out: Set[str] = set(seg.ancestors)
+        out.update(seg.active_non_safety)
+        out.update(seg.vetoing_skills)
+        for _ln, sids in seg.active_by_lane:
+            out.update(sids)
+        for sk, _dg in seg.skill_digests:
+            out.add(sk)
+        return out
+
     def all_ancestors(self) -> frozenset[str]:
-        """Union of all 6-lane ancestor skill IDs across every causal segment in this cache."""
+        """Union of all 6-lane ancestor & referenced skill IDs across every causal segment in this cache."""
         if not self.segments:
             return frozenset()
-        return frozenset().union(*(seg.ancestors for seg in self.segments))
+        acc: Set[str] = set()
+        for seg in self.segments:
+            acc.update(self._segment_all_skills(seg))
+        return frozenset(acc)
 
     def earliest_contaminated_segment(self, excised_skill_id: str) -> Optional[int]:
-        """Return earliest segment index `m*` where `excised_skill_id in segments[m*].ancestors`."""
+        """Return earliest segment index `m*` where `excised_skill_id` appears in any provenance field."""
         target = str(excised_skill_id)
         for idx, seg in enumerate(self.segments):
-            if target in seg.ancestors:
+            if target in self._segment_all_skills(seg):
                 return idx
         return None
 
@@ -1233,21 +2082,31 @@ class ForkKVCache:
             raise ValueError(
                 f"boundary_t0={t0} out of bounds for ForkKVCache.seq_len={self.seq_len}."
             )
+        if not self.can_reuse_prefix_at(t0):
+            raise ValueError(
+                f"SLIDING_WINDOW_EVICTED: cannot slice evicted sliding-window ring buffer at t0={t0} "
+                f"(seq_len={self.seq_len}, W={self.sliding_window_size}); restart cleanly from t0=0 or checkpoint."
+            )
         kept: List[KVSegmentProvenance] = []
         for seg in self.segments:
             if seg.end_pos == seg.start_pos:
-                # Zero-length segment (e.g. SAFETY_VETO at (p, p)): strictly before t0 iff p < t0.
                 if seg.start_pos < t0:
                     kept.append(seg)
             elif seg.end_pos <= t0:
                 kept.append(seg)
             elif seg.start_pos < t0 < seg.end_pos:
-                # Mid-segment truncation: trim segment rather than dropping provenance for [start_pos, t0).
                 kept.append(seg.trimmed_to_end(t0))
+        sliced_layers = [
+            None if pair is None else (pair[0][:, :, :t0, :].copy(), pair[1][:, :, :t0, :].copy())
+            for pair in self.layers
+        ]
         return ForkKVCache(
-            layers=[(k[:, :, :t0, :].copy(), v[:, :, :t0, :].copy()) for k, v in self.layers],
+            layers=sliced_layers,
             token_ids=self.token_ids[:, :t0].copy(),
             segments=tuple(kept),
+            sliding_window_layers=self.sliding_window_layers,
+            sliding_window_size=self.sliding_window_size,
+            per_layer_seen_tokens=tuple(min(int(x), t0) for x in self.per_layer_seen_tokens) if self.per_layer_seen_tokens else (),
         )
 
     def fork_at_segment(self, seg_idx: int) -> "ForkKVCache":
@@ -1261,48 +2120,85 @@ class ForkKVCache:
             raise ValueError(f"seg_idx must be >= 0, got {idx}.")
         if not self.segments:
             if idx == 0:
-                empty_layers = [(k[:, :, :0, :].copy(), v[:, :, :0, :].copy()) for k, v in self.layers]
+                empty_layers = [
+                    None if pair is None else (pair[0][:, :, :0, :].copy(), pair[1][:, :, :0, :].copy())
+                    for pair in self.layers
+                ]
                 return ForkKVCache(
                     layers=empty_layers,
                     token_ids=self.token_ids[:, :0].copy(),
                     segments=(),
+                    sliding_window_layers=self.sliding_window_layers,
+                    sliding_window_size=self.sliding_window_size,
+                    per_layer_seen_tokens=tuple(0 for _ in self.per_layer_seen_tokens) if self.per_layer_seen_tokens else (),
                 )
             raise IndexError(f"seg_idx={idx} out of range for ForkKVCache with empty segments.")
-        if idx >= len(self.segments):
+        if idx > len(self.segments):
+            raise IndexError(f"seg_idx={idx} out of range for ForkKVCache with {len(self.segments)} segments.")
+        if idx == len(self.segments):
             return ForkKVCache(
-                layers=[(k.copy(), v.copy()) for k, v in self.layers],
+                layers=[None if pair is None else (pair[0].copy(), pair[1].copy()) for pair in self.layers],
                 token_ids=self.token_ids.copy(),
                 segments=self.segments,
+                sliding_window_layers=self.sliding_window_layers,
+                sliding_window_size=self.sliding_window_size,
+                per_layer_seen_tokens=self.per_layer_seen_tokens,
             )
         t0 = int(self.segments[idx].start_pos)
         if t0 < 0 or t0 > self.seq_len:
             raise ValueError(
                 f"segments[{idx}].start_pos={t0} out of bounds for ForkKVCache.seq_len={self.seq_len}."
             )
+        if not self.can_reuse_prefix_at(t0):
+            raise ValueError(
+                f"SLIDING_WINDOW_EVICTED: cannot fork at segment {idx} (t0={t0}) after ring eviction."
+            )
         return ForkKVCache(
-            layers=[(k[:, :, :t0, :].copy(), v[:, :, :t0, :].copy()) for k, v in self.layers],
+            layers=[
+                None if pair is None else (pair[0][:, :, :t0, :].copy(), pair[1][:, :, :t0, :].copy())
+                for pair in self.layers
+            ],
             token_ids=self.token_ids[:, :t0].copy(),
             segments=self.segments[:idx],
+            sliding_window_layers=self.sliding_window_layers,
+            sliding_window_size=self.sliding_window_size,
+            per_layer_seen_tokens=tuple(min(int(x), t0) for x in self.per_layer_seen_tokens) if self.per_layer_seen_tokens else (),
         )
+
+    def _hash_extra_meta(self, h: Any) -> None:
+        if self.sliding_window_layers or self.sliding_window_size is not None or self.per_layer_seen_tokens:
+            _hash_bytes_framed(
+                h,
+                b"SLIDING_META",
+                canonical_json_bytes(
+                    {
+                        "sliding_window_layers": list(self.sliding_window_layers),
+                        "sliding_window_size": self.sliding_window_size,
+                        "per_layer_seen_tokens": list(self.per_layer_seen_tokens),
+                    }
+                ),
+            )
 
     def sha256(self) -> str:
         """Domain-separated, shape- & boundary-framed SHA-256 over KV tensors, `token_ids`, and `segments`."""
         h = hashlib.sha256()
         _hash_bytes_framed(h, b"DOMAIN", b"JUBILEE_FORKKV_SHA256_V2")
         _hash_kv_layers_framed(h, self.layers)
-        _hash_ndarray_framed(h, b"TOKEN_IDS", self.token_ids, dtype=np.int64, normalize_signed_zero=False)
+        _hash_ndarray_framed(h, b"TOKEN_IDS", self.token_ids, dtype=None, normalize_signed_zero=False)
         _hash_bytes_framed(h, b"SEGMENTS", canonical_json_bytes(_segments_canonical_payload(self.segments)))
+        self._hash_extra_meta(h)
         return h.hexdigest()
 
     def full_provenance_sha256(self) -> str:
-        """Domain-separated, shape- & boundary-framed SHA-256 over KV float32 tensors + `token_ids`
-        + canonical 6-lane segment provenance (collision-free across shapes, layers, and fields).
+        """Domain-separated, shape- & boundary-framed SHA-256 over raw-dtype KV tensors + `token_ids`
+        + canonical 6-lane segment provenance (collision-free across dtypes, shapes, layers, and fields).
         """
         h = hashlib.sha256()
         _hash_bytes_framed(h, b"DOMAIN", b"JUBILEE_FORKKV_PROV_V2")
         _hash_kv_layers_framed(h, self.layers)
-        _hash_ndarray_framed(h, b"TOKEN_IDS", self.token_ids, dtype=np.int64, normalize_signed_zero=False)
+        _hash_ndarray_framed(h, b"TOKEN_IDS", self.token_ids, dtype=None, normalize_signed_zero=False)
         _hash_bytes_framed(h, b"SEGMENTS", canonical_json_bytes(_segments_canonical_payload(self.segments)))
+        self._hash_extra_meta(h)
         return h.hexdigest()
 
 
@@ -1311,6 +2207,32 @@ def kv_cache_sha256(layers: Sequence[Tuple[np.ndarray, np.ndarray]]) -> str:
     _hash_bytes_framed(h, b"DOMAIN", b"JUBILEE_KV_CACHE_V2")
     _hash_kv_layers_framed(h, layers)
     return h.hexdigest()
+
+
+def _validate_strict_int_tokens_2d(clean_suffix_tokens: Any, expected_batch: int) -> np.ndarray:
+    """Validate 2D integer token array rejecting bool/float/NaN/object smuggling (`VF-0324`)."""
+    if isinstance(clean_suffix_tokens, np.ndarray):
+        raw_sfx = clean_suffix_tokens
+        if raw_sfx.dtype == np.bool_ or not np.issubdtype(raw_sfx.dtype, np.integer):
+            raise ValueError(
+                f"clean_suffix_tokens must have integer dtype (bool/float/NaN forbidden), got {raw_sfx.dtype}."
+            )
+    else:
+        if isinstance(clean_suffix_tokens, (str, bytes, bytearray)):
+            raise TypeError("clean_suffix_tokens must be a 2D integer array/sequence, not text/bytes.")
+        rows: List[List[int]] = []
+        for row in clean_suffix_tokens:
+            if isinstance(row, (str, bytes, bytearray)):
+                raise TypeError("clean_suffix_tokens rows must be integer sequences, not text/bytes.")
+            rows.append([require_strict_int(tok, "clean_suffix_tokens[][]") for tok in row])
+        raw_sfx = np.asarray(rows, dtype=np.int64)
+    if raw_sfx.ndim != 2 or int(raw_sfx.shape[0]) != expected_batch:
+        raise ValueError(
+            f"clean_suffix_tokens must have shape [B={expected_batch}, T_sfx], got {raw_sfx.shape}."
+        )
+    if raw_sfx.dtype.kind == "u" and raw_sfx.size > 0 and int(np.max(raw_sfx)) > ((1 << 63) - 1):
+        raise ValueError("clean_suffix_tokens unsigned integer exceeds signed int64 max (`W06-A40-R2-F05`).")
+    return raw_sfx.astype(np.int64, copy=False)
 
 
 def fork_and_replay_kv(
@@ -1327,17 +2249,19 @@ def fork_and_replay_kv(
     """
     prefix = full_cache.fork_at(excision_boundary_t0)
     t0 = prefix.seq_len
-    suffix_arr = np.asarray(clean_suffix_tokens, dtype=np.int64)
-    if suffix_arr.ndim != 2 or int(suffix_arr.shape[0]) != int(prefix.token_ids.shape[0]):
-        raise ValueError(
-            f"clean_suffix_tokens must have shape [B={prefix.token_ids.shape[0]}, T_sfx], "
-            f"got {suffix_arr.shape}."
-        )
+    suffix_arr = _validate_strict_int_tokens_2d(clean_suffix_tokens, int(prefix.token_ids.shape[0]))
     kept_segments = prefix.segments + tuple(suffix_segments)
     if int(suffix_arr.shape[1]) == 0:
         return (
             np.zeros((int(prefix.token_ids.shape[0]), 0, 0), dtype=np.float32),
-            ForkKVCache(layers=prefix.layers, token_ids=prefix.token_ids, segments=kept_segments),
+            ForkKVCache(
+                layers=prefix.layers,
+                token_ids=prefix.token_ids,
+                segments=kept_segments,
+                sliding_window_layers=prefix.sliding_window_layers,
+                sliding_window_size=prefix.sliding_window_size,
+                per_layer_seen_tokens=prefix.per_layer_seen_tokens,
+            ),
         )
     logits, new_layers = step_forward_fn(suffix_arr, prefix.layers if t0 > 0 else None, t0)
     merged_tokens = (
@@ -1345,7 +2269,20 @@ def fork_and_replay_kv(
         if t0 > 0
         else suffix_arr.copy()
     )
-    return logits, ForkKVCache(layers=new_layers, token_ids=merged_tokens, segments=kept_segments)
+    new_total = int(merged_tokens.shape[1])
+    updated_seen = (
+        tuple(new_total for _ in range(len(new_layers)))
+        if prefix.per_layer_seen_tokens
+        else ()
+    )
+    return logits, ForkKVCache(
+        layers=new_layers,
+        token_ids=merged_tokens,
+        segments=kept_segments,
+        sliding_window_layers=prefix.sliding_window_layers,
+        sliding_window_size=prefix.sliding_window_size,
+        per_layer_seen_tokens=updated_seen,
+    )
 
 
 # =============================================================================
@@ -1361,9 +2298,9 @@ class RCUReadGuard(Generic[T]):
 
     slot_id: int
     epoch: int
-    payload: T
-    _pool_id: int = field(default=0, repr=False, compare=False)
-    _token_id: int = field(default=0, repr=False, compare=False)
+    payload: T = field(compare=False, hash=False)
+    _pool_id: int = field(default=0, repr=False, compare=False, hash=False)
+    _token_id: int = field(default=0, repr=False, compare=False, hash=False)
 
 
 class _RCUSlotState(Generic[T]):
@@ -1383,7 +2320,7 @@ class ThreeSlotRCUPool(Generic[T]):
 
     Guarantees (`two_slot_pinned_reader_restage_obstruction` / Experiment C.4):
       - All slot state transitions, reference counts, and epoch flips are serialized by an
-        internal reentrant lock + condition variable (`_lock` / `_cond`), eliminating writer-writer
+        internal non-reentrant lock + condition variable (`_lock` / `_cond`), eliminating writer-writer
         slot clobbering, reader-reclaimer races, and data races even under free-threaded Python.
       - Every `RCUReadGuard` carries an unforgeable per-pool `_pool_id` and single-use `_token_id`
         bound to `(slot_id, epoch, owner_tid)`, preventing double-release pin theft, stale
@@ -1403,15 +2340,29 @@ class ThreeSlotRCUPool(Generic[T]):
         n_slots: int = 3,
         grace_wait_timeout_s: float = 0.05,
     ) -> None:
-        if n_slots < 2:
-            raise ValueError("RCU pool requires at least 2 slots.")
-        self.n_slots = int(n_slots)
-        self.grace_wait_timeout_s: float = max(0.0, float(grace_wait_timeout_s))
-        self._lock = threading.RLock()
+        if isinstance(n_slots, (bool, np.bool_)) or not isinstance(n_slots, (int, np.integer)):
+            raise ValueError(f"ThreeSlotRCUPool.n_slots must be a strict int >= 2, got {n_slots!r}.")
+        n_slots_i = int(n_slots)
+        if n_slots_i < 2:
+            raise ValueError(f"RCU pool requires at least 2 slots, got {n_slots_i}.")
+        if isinstance(grace_wait_timeout_s, (bool, np.bool_)) or not isinstance(
+            grace_wait_timeout_s, (int, float, np.integer, np.floating)
+        ):
+            raise ValueError(
+                f"ThreeSlotRCUPool.grace_wait_timeout_s must be a finite non-negative float, got {grace_wait_timeout_s!r}."
+            )
+        timeout_f = float(grace_wait_timeout_s)
+        if not math.isfinite(timeout_f) or timeout_f < 0.0:
+            raise ValueError(
+                f"ThreeSlotRCUPool.grace_wait_timeout_s must be finite and >= 0.0, got {grace_wait_timeout_s!r}."
+            )
+        self.n_slots = n_slots_i
+        self.grace_wait_timeout_s: float = timeout_f
+        # Non-reentrant Lock prevents callback re-entrancy from clobbering ACTIVE slots (`VF-0031`).
+        self._lock = threading.Lock()
         self._cond = threading.Condition(self._lock)
-        self._pool_id: int = next(_RCU_POOL_ID_GEN)
-        self._token_gen = itertools.count(1)
-        self._live_tokens: Dict[int, Tuple[int, int, int]] = {}  # token_id -> (slot_id, epoch, owner_tid)
+        self._pool_id: int = secrets.randbits(128)
+        self._live_tokens: Dict[int, Tuple[int, int, int]] = {}  # 128-bit token_id -> (slot_id, epoch, owner_tid)
         self._slots: List[_RCUSlotState[T]] = [_RCUSlotState(i) for i in range(self.n_slots)]
         self._slots[0].state = "ACTIVE"
         self._slots[0].epoch = 0
@@ -1419,6 +2370,7 @@ class ThreeSlotRCUPool(Generic[T]):
         self._slots[0].canary_poisoned = False
         self._active_idx: int = 0
         self._next_epoch: int = 1
+        self._scrubbing_payloads: List[Any] = []  # In-flight scrub fence preventing out-of-lock TOCTOU (`W06-A40-R2-F01`)
         self.total_commits: int = 0
         self.total_reclaims: int = 0
 
@@ -1432,28 +2384,44 @@ class ThreeSlotRCUPool(Generic[T]):
         return self.active_epoch
 
     def __getstate__(self) -> Dict[str, Any]:
-        """Serialize ONLY the active slot payload (zero retired slots, zero locks)."""
+        """Serialize active slot payload + monotonic epoch/reclaim counters (zero retired slots, zero locks)."""
         with self._lock:
-            active_payload = self._slots[self._active_idx].payload
+            active_slot = self._slots[self._active_idx]
             return {
                 "n_slots": self.n_slots,
                 "grace_wait_timeout_s": self.grace_wait_timeout_s,
-                "active_payload": active_payload,
+                "active_payload": active_slot.payload,
+                "active_epoch": int(active_slot.epoch),
+                "next_epoch": int(self._next_epoch),
+                "total_commits": int(self.total_commits),
+                "total_reclaims": int(self.total_reclaims),
             }
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         self.__init__(
             state["active_payload"],
-            n_slots=int(state["n_slots"]),
-            grace_wait_timeout_s=float(state.get("grace_wait_timeout_s", 0.05)),
+            n_slots=require_strict_int(state["n_slots"], "n_slots", min_value=2),
+            grace_wait_timeout_s=require_finite_float(
+                state.get("grace_wait_timeout_s", 0.05), "grace_wait_timeout_s", min_value=0.0
+            ),
         )
+        act_ep = require_strict_int(state.get("active_epoch", 0), "active_epoch", min_value=0)
+        next_ep = require_strict_int(state.get("next_epoch", act_ep + 1), "next_epoch", min_value=act_ep + 1)
+        tot_c = require_strict_int(state.get("total_commits", 0), "total_commits", min_value=0)
+        tot_r = require_strict_int(state.get("total_reclaims", 0), "total_reclaims", min_value=0)
+        self._slots[0].epoch = act_ep
+        self._next_epoch = next_ep
+        self.total_commits = tot_c
+        self.total_reclaims = tot_r
 
     def acquire_reader(self) -> RCUReadGuard[T]:
         with self._lock:
             s = self._slots[self._active_idx]
             if s.canary_poisoned or s.state != "ACTIVE":
                 raise RuntimeError("Attempted to acquire canary-poisoned RCU slot!")
-            token_id = next(self._token_gen)
+            token_id = secrets.randbits(128)
+            while token_id in self._live_tokens:
+                token_id = secrets.randbits(128)
             s.pin_count += 1
             self._live_tokens[token_id] = (s.slot_id, s.epoch, threading.get_ident())
             return RCUReadGuard(
@@ -1476,6 +2444,8 @@ class ThreeSlotRCUPool(Generic[T]):
     def release_reader(self, guard: RCUReadGuard[T]) -> None:
         if not isinstance(guard, RCUReadGuard):
             raise TypeError(f"Expected RCUReadGuard, got {type(guard).__name__}.")
+        to_scrub: List[Any] = []
+        to_drop: List[Any] = []
         with self._lock:
             if guard._pool_id != self._pool_id:
                 raise ValueError(
@@ -1491,7 +2461,11 @@ class ThreeSlotRCUPool(Generic[T]):
             live = self._live_tokens.get(guard._token_id)
             if live is None:
                 raise RuntimeError("Double release or forged/unregistered RCU read guard.")
-            expected_slot_id, expected_epoch, _owner_tid = live
+            expected_slot_id, expected_epoch, expected_owner_tid = live
+            if expected_owner_tid != threading.get_ident():
+                raise RuntimeError(
+                    "RCU read guard must be released by the thread that acquired it (cross-thread pin release forbidden)."
+                )
             s = self._slots[guard.slot_id]
             if guard.slot_id != expected_slot_id or guard.epoch != expected_epoch or s.epoch != guard.epoch:
                 raise RuntimeError(
@@ -1502,67 +2476,335 @@ class ThreeSlotRCUPool(Generic[T]):
                 raise RuntimeError("Double release on RCU read guard.")
             del self._live_tokens[guard._token_id]
             s.pin_count -= 1
-            # Detach payload reference from the released guard so stale caller handles cannot pin RAM.
             object.__setattr__(guard, "payload", None)
-            self._reclaim_retired_locked()
+            to_scrub, to_drop = self._detach_retired_locked()
             self._cond.notify_all()
+        self._scrub_and_drop_detached_payloads(to_scrub, to_drop)
+
+    @staticmethod
+    def _scrub_single_ndarray(arr: np.ndarray, canary_8: bytes) -> None:
+        if not arr.flags.writeable or arr.nbytes <= 0:
+            return
+        if arr.dtype.hasobject:
+            arr.fill(None)
+            return
+        if arr.flags.c_contiguous:
+            raw_u8 = np.frombuffer(arr.data, dtype=np.uint8)
+            n_bytes = int(raw_u8.size)
+            pat = np.frombuffer(canary_8 * ((n_bytes + 7) // 8), dtype=np.uint8)[:n_bytes]
+            raw_u8[:] = pat
+        elif arr.flags.f_contiguous:
+            raw_u8 = np.frombuffer(arr.T.data, dtype=np.uint8)
+            n_bytes = int(raw_u8.size)
+            pat = np.frombuffer(canary_8 * ((n_bytes + 7) // 8), dtype=np.uint8)[:n_bytes]
+            raw_u8[:] = pat
+        elif arr.itemsize == 8:
+            arr.view(np.uint64)[:] = np.uint64(CANARY_WORD_U64)
+        else:
+            item_sz = int(arr.itemsize)
+            if item_sz in (1, 2, 4, 8):
+                elem_bytes = (canary_8 * ((item_sz + 7) // 8))[:item_sz]
+                try:
+                    u_dt = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[item_sz]
+                    arr.view(u_dt)[:] = np.frombuffer(elem_bytes, dtype=u_dt)[0]
+                    return
+                except Exception:
+                    pass
+            try:
+                raw_u8 = arr.view(np.uint8)
+                n_bytes = int(raw_u8.size)
+                pat = np.frombuffer(canary_8 * ((n_bytes + 7) // 8), dtype=np.uint8)[:n_bytes]
+                raw_u8.flat[:] = pat
+            except Exception:
+                try:
+                    arr.fill(0)
+                except Exception:
+                    pass
 
     @staticmethod
     def _canary_scrub_buffer(payload: Any) -> None:
-        """Physically overwrite writeable raw buffer payloads with repeating `0xDEADBEEFCAFEBABE` bytes."""
+        """Physically overwrite writeable raw numeric buffer payloads (including container-wrapped
+        ndarrays/bytearrays via `_extract_buffer_views`, `B04-F19`) with `0xDEADBEEFCAFEBABE`.
+        """
         canary_8 = CANARY_WORD_U64.to_bytes(8, "little")
         if isinstance(payload, np.ndarray):
-            if payload.flags.writeable and payload.nbytes > 0:
-                if payload.flags.c_contiguous:
-                    raw_u8 = np.frombuffer(payload.data, dtype=np.uint8)
-                else:
-                    try:
-                        raw_u8 = payload.view(np.uint8).reshape(-1)
-                    except Exception:
-                        payload.fill(0)
-                        return
-                n_bytes = int(raw_u8.size)
-                pat = np.frombuffer(canary_8 * ((n_bytes + 7) // 8), dtype=np.uint8)[:n_bytes]
-                raw_u8[:] = pat
-        elif isinstance(payload, bytearray):
+            if payload.dtype.hasobject:
+                nested: List[np.ndarray] = []
+                ThreeSlotRCUPool._extract_buffer_views(payload, set(), nested)
+                for vw in nested:
+                    ThreeSlotRCUPool._scrub_single_ndarray(vw, canary_8)
+                if payload.flags.writeable:
+                    payload.fill(None)
+                return
+            ThreeSlotRCUPool._scrub_single_ndarray(payload, canary_8)
+            return
+        if isinstance(payload, bytearray):
             n_bytes = len(payload)
             if n_bytes > 0:
                 payload[:] = (canary_8 * ((n_bytes + 7) // 8))[:n_bytes]
+            return
+        views: List[np.ndarray] = []
+        ThreeSlotRCUPool._extract_buffer_views(payload, set(), views)
+        for vw in views:
+            ThreeSlotRCUPool._scrub_single_ndarray(vw, canary_8)
 
-    def _reclaim_retired_locked(self) -> int:
-        reclaimed = 0
+    @staticmethod
+    def _extract_buffer_views(obj: Any, seen: Set[int], out: List[np.ndarray], *, depth: int = 0) -> bool:
+        """Fail-closed buffer extraction returning `True` iff traversal hit an opaque/uninspectable object or depth cap.
+
+        Covers `np.ndarray` (including `dtype=object` elements), `bytearray`, `memoryview`, generic CPython
+        buffer protocol objects (`array.array`, `mmap`, etc.), PyTorch tensors, `collections.abc.Mapping`
+        (`ReadOnlyMap`, `MappingProxyType`, `OrderedDict`, `ChainMap`, `UserDict`), `Sequence`/`Set`,
+        dataclasses, full MRO `__slots__`, and `__dict__` (`W06-A40-R2-F02`).
+        """
+        if obj is None or isinstance(obj, (bool, int, float, complex, str, bytes)):
+            return False
+        if depth > 64:
+            return True
+        oid = id(obj)
+        if oid in seen:
+            return False
+        seen.add(oid)
+        if isinstance(obj, np.ndarray):
+            if obj.dtype.hasobject:
+                opaque = False
+                for elem in obj.flat:
+                    if ThreeSlotRCUPool._extract_buffer_views(elem, seen, out, depth=depth + 1):
+                        opaque = True
+                return opaque
+            if obj.nbytes > 0:
+                out.append(obj)
+            return False
+        if isinstance(obj, bytearray):
+            if len(obj) > 0:
+                out.append(np.frombuffer(obj, dtype=np.uint8))
+            return False
+        if isinstance(obj, memoryview):
+            if obj.nbytes > 0:
+                try:
+                    out.append(np.frombuffer(obj.cast("B"), dtype=np.uint8))
+                    return False
+                except Exception:
+                    try:
+                        arr = np.asarray(obj)
+                        if not arr.dtype.hasobject and arr.nbytes > 0:
+                            out.append(arr)
+                            return False
+                    except Exception:
+                        return True
+                    return True
+            return False
+        torch_mod = sys.modules.get("torch")
+        if torch_mod is not None and isinstance(obj, torch_mod.Tensor):
+            # Fail closed on Torch tensors (CPU or CUDA storage may alias across views/slots).
+            return True
+        # Generic CPython buffer protocol probe (`array.array`, `mmap.mmap`, custom writable buffers)
+        try:
+            mv_probe = memoryview(obj)
+        except TypeError:
+            mv_probe = None
+        except Exception:
+            return True
+        if mv_probe is not None:
+            try:
+                if mv_probe.nbytes > 0:
+                    try:
+                        out.append(np.frombuffer(mv_probe.cast("B"), dtype=np.uint8))
+                    except Exception:
+                        return True
+                return False
+            finally:
+                mv_probe.release()
+
+        import collections as _coll
+        import collections.abc as _cabc
+        import decimal as _dec
+        import enum as _enum
+        import fractions as _frac
+        import pathlib as _pathlib
+
+        if isinstance(obj, (_enum.Enum, _pathlib.PurePath, _frac.Fraction, _dec.Decimal)):
+            return False
+
+        opaque = False
+        if isinstance(obj, _cabc.Mapping):
+            try:
+                vals = list(obj.values())
+            except Exception:
+                return True
+            for v in vals:
+                if ThreeSlotRCUPool._extract_buffer_views(v, seen, out, depth=depth + 1):
+                    opaque = True
+            return opaque
+        if isinstance(obj, (_cabc.Sequence, _cabc.Set)) and not isinstance(obj, (str, bytes)):
+            try:
+                items = list(obj)
+            except Exception:
+                return True
+            for item in items:
+                if ThreeSlotRCUPool._extract_buffer_views(item, seen, out, depth=depth + 1):
+                    opaque = True
+            return opaque
+
+        # Reject C-extension / non-Python base types that may hold hidden C-heap buffers (e.g., _io.BytesIO, _ctypes)
+        safe_c_bases = (object, dict, list, tuple, set, frozenset, _coll.OrderedDict, _coll.deque)
+        for cls_mro in type(obj).__mro__:
+            if cls_mro in safe_c_bases:
+                continue
+            mod_name = str(getattr(cls_mro, "__module__", ""))
+            if mod_name in ("builtins", "ctypes") or mod_name.startswith("_"):
+                if not isinstance(obj, (type, types.FunctionType, types.BuiltinFunctionType)):
+                    return True
+
+        traversed_any = False
+        if is_dataclass(obj) and not isinstance(obj, type):
+            traversed_any = True
+            for fld in dataclass_fields(obj):
+                try:
+                    val = getattr(obj, fld.name)
+                except Exception:
+                    opaque = True
+                    continue
+                if ThreeSlotRCUPool._extract_buffer_views(val, seen, out, depth=depth + 1):
+                    opaque = True
+        # Walk full MRO `__slots__` (catches `ReadOnlyMap`, custom slotted wrappers, C-extension wrappers!)
+        for cls_mro in type(obj).__mro__:
+            slots_attr = cls_mro.__dict__.get("__slots__")
+            if not slots_attr:
+                continue
+            slot_names = (slots_attr,) if isinstance(slots_attr, str) else tuple(slots_attr)
+            for sname in slot_names:
+                if sname in ("__dict__", "__weakref__"):
+                    continue
+                traversed_any = True
+                try:
+                    val = getattr(obj, sname)
+                except AttributeError:
+                    continue
+                except Exception:
+                    opaque = True
+                    continue
+                if ThreeSlotRCUPool._extract_buffer_views(val, seen, out, depth=depth + 1):
+                    opaque = True
+        inst_dict = getattr(obj, "__dict__", None)
+        if isinstance(inst_dict, dict):
+            traversed_any = True
+            for v in inst_dict.values():
+                if ThreeSlotRCUPool._extract_buffer_views(v, seen, out, depth=depth + 1):
+                    opaque = True
+        if not traversed_any and not isinstance(obj, (type, types.FunctionType, types.BuiltinFunctionType)):
+            # Unknown opaque C-extension / non-introspectable object -> fail closed!
+            return True
+        return opaque
+
+    @staticmethod
+    def _payloads_share_memory(a: Any, b: Any) -> bool:
+        """Fail-closed recursive physical-buffer overlap check across ndarray, bytearray, memoryview,
+        Mappings (`ReadOnlyMap`), `__slots__`, object arrays, and generic buffer objects (`VF-0004`, `W06-A40-R2-F02`)."""
+        if a is b:
+            return True
+        views_a: List[np.ndarray] = []
+        views_b: List[np.ndarray] = []
+        opaque_a = ThreeSlotRCUPool._extract_buffer_views(a, set(), views_a)
+        if opaque_a:
+            return True
+        if not views_a:
+            return False
+        opaque_b = ThreeSlotRCUPool._extract_buffer_views(b, set(), views_b)
+        if opaque_b:
+            return True
+        if not views_b:
+            return False
+        for va in views_a:
+            for vb in views_b:
+                if va is vb:
+                    return True
+                try:
+                    if np.shares_memory(va, vb):
+                        return True
+                except Exception:
+                    return True
+        return False
+
+    def _detach_retired_locked(self) -> Tuple[List[Any], List[Any]]:
+        """Transition all unpinned RETIRED slots to FREE atomically under `_lock` and return
+        `(to_scrub, to_drop_outside_lock)` so BOTH destructive scrubbing AND Python `__del__` finalizers
+        execute STRICTLY OUTSIDE `self._lock`, fenced by `self._scrubbing_payloads` (`W06-A40-R2-F01/F03`)."""
+        to_scrub: List[Any] = []
+        to_drop: List[Any] = []
         for s in self._slots:
             if s.state == "RETIRED" and s.pin_count == 0:
                 old_payload = s.payload
-                if old_payload is not None and not any(
-                    other.slot_id != s.slot_id and other.payload is old_payload for other in self._slots
-                ):
-                    self._canary_scrub_buffer(old_payload)
+                shared_with_live = False
+                if old_payload is not None:
+                    shared_with_live = any(
+                        other.slot_id != s.slot_id
+                        and other.payload is not None
+                        and self._payloads_share_memory(old_payload, other.payload)
+                        for other in self._slots
+                    ) or any(
+                        self._payloads_share_memory(old_payload, inflight)
+                        for inflight in self._scrubbing_payloads
+                    )
+                # Transition slot metadata to FREE BEFORE any scrubbing or user finalizer runs!
                 s.payload = None
                 s.epoch = -1
                 s.canary_poisoned = True
                 s.state = "FREE"
                 self.total_reclaims += 1
-                reclaimed += 1
-        return reclaimed
+                if old_payload is not None:
+                    if not shared_with_live:
+                        self._scrubbing_payloads.append(old_payload)
+                        to_scrub.append(old_payload)
+                    else:
+                        # Hold reference until AFTER self._lock is released so __del__ cannot self-deadlock!
+                        to_drop.append(old_payload)
+        return to_scrub, to_drop
+
+    @staticmethod
+    def _scrub_detached_payloads(payloads: List[Any]) -> None:
+        for old_payload in payloads:
+            try:
+                ThreeSlotRCUPool._canary_scrub_buffer(old_payload)
+            except Exception:
+                pass
+
+    def _scrub_and_drop_detached_payloads(self, to_scrub: List[Any], to_drop: List[Any]) -> None:
+        """Execute canary scrub strictly outside `_lock`, clear in-flight fence under `_lock`, and release refs lock-free."""
+        if to_scrub:
+            try:
+                self._scrub_detached_payloads(to_scrub)
+            finally:
+                with self._lock:
+                    for item in to_scrub:
+                        for idx, entry in enumerate(self._scrubbing_payloads):
+                            if entry is item:
+                                self._scrubbing_payloads.pop(idx)
+                                break
+                    self._cond.notify_all()
+        to_scrub.clear()
+        to_drop.clear()
 
     def can_stage(self) -> bool:
         """Return True iff at least one FREE (or reclaimable unpinned RETIRED) slot is available."""
         with self._lock:
-            self._reclaim_retired_locked()
-            return any(s.state == "FREE" for s in self._slots)
+            to_scrub, to_drop = self._detach_retired_locked()
+            ok = any(s.state == "FREE" for s in self._slots)
+        self._scrub_and_drop_detached_payloads(to_scrub, to_drop)
+        return ok
 
     def reclaim_retired(self) -> int:
         with self._lock:
-            reclaimed = self._reclaim_retired_locked()
+            prev_reclaims = self.total_reclaims
+            to_scrub, to_drop = self._detach_retired_locked()
+            reclaimed = self.total_reclaims - prev_reclaims
             if reclaimed:
                 self._cond.notify_all()
-            return reclaimed
+        self._scrub_and_drop_detached_payloads(to_scrub, to_drop)
+        return reclaimed
 
     def _all_retired_pinned_by_current_thread_locked(self) -> bool:
-        """Return True iff every RETIRED slot holds at least one pin owned by the calling thread,
-        meaning waiting on `_cond` cannot possibly free any slot (instant deadlock avoidance).
-        """
+        """Return True iff every RETIRED slot holds at least one pin owned by the calling thread."""
         cur_tid = threading.get_ident()
         retired_ids = [s.slot_id for s in self._slots if s.state == "RETIRED"]
         if not retired_ids:
@@ -1573,48 +2815,101 @@ class ThreeSlotRCUPool(Generic[T]):
         return all(sid in pinned_by_self for sid in retired_ids)
 
     def stage_and_commit(self, new_payload: T, *, wait_timeout_s: Optional[float] = None) -> int:
-        """Stage `new_payload` in a FREE slot and atomically flip the active pointer.
-
-        If all non-ACTIVE slots are transiently pinned by readers on OTHER threads, waits up to
-        `wait_timeout_s` (defaults to `self.grace_wait_timeout_s`) for a grace-period release
-        before failing closed with `RuntimeError`. Immediately fails closed (0 ms wait) if the
-        calling thread itself pins all retired slots.
-        """
-        timeout = self.grace_wait_timeout_s if wait_timeout_s is None else max(0.0, float(wait_timeout_s))
+        """Stage `new_payload` in a FREE slot and atomically flip the active pointer (fenced against in-flight scrubs)."""
+        if wait_timeout_s is None:
+            timeout = self.grace_wait_timeout_s
+        else:
+            timeout = require_finite_float(wait_timeout_s, "wait_timeout_s", min_value=0.0)
+        to_scrub: List[Any] = []
+        to_drop: List[Any] = []
+        scrub_conflict = False
         with self._lock:
-            self._reclaim_retired_locked()
-            free_slots = [s for s in self._slots if s.state == "FREE"]
-            if not free_slots and timeout > 0.0 and not self._all_retired_pinned_by_current_thread_locked():
-                deadline = time.monotonic() + timeout
+            ts0, td0 = self._detach_retired_locked()
+            to_scrub.extend(ts0)
+            to_drop.extend(td0)
+            deadline = time.monotonic() + timeout
+            # Fence against ANY concurrent out-of-lock scrub whose buffer overlaps `new_payload` (`W06-A40-R2-F01`)!
+            while self._scrubbing_payloads and any(
+                self._payloads_share_memory(new_payload, inflight) for inflight in self._scrubbing_payloads
+            ):
+                # Do NOT wait on our own batch (already detached in `to_scrub` and not yet scrubbed)!
+                if any(
+                    any(inflight is mine for mine in to_scrub)
+                    and self._payloads_share_memory(new_payload, inflight)
+                    for inflight in self._scrubbing_payloads
+                ):
+                    # Drop overlapping item from our own not-yet-started scrub batch so live payload stays untouched!
+                    keep_scrub: List[Any] = []
+                    for item in to_scrub:
+                        if self._payloads_share_memory(new_payload, item):
+                            for idx, entry in enumerate(self._scrubbing_payloads):
+                                if entry is item:
+                                    self._scrubbing_payloads.pop(idx)
+                                    break
+                            to_drop.append(item)
+                        else:
+                            keep_scrub.append(item)
+                    to_scrub = keep_scrub
+                    continue
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    scrub_conflict = True
+                    break
+                self._cond.wait(timeout=remaining)
+
+            free_slots = [s for s in self._slots if s.state == "FREE"] if not scrub_conflict else []
+            if not scrub_conflict and not free_slots and timeout > 0.0 and not self._all_retired_pinned_by_current_thread_locked():
                 while not free_slots:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0.0:
                         break
                     self._cond.wait(timeout=remaining)
-                    self._reclaim_retired_locked()
+                    ts_i, td_i = self._detach_retired_locked()
+                    to_scrub.extend(ts_i)
+                    to_drop.extend(td_i)
                     free_slots = [s for s in self._slots if s.state == "FREE"]
                     if not free_slots and self._all_retired_pinned_by_current_thread_locked():
                         break
-            if not free_slots:
-                raise RuntimeError(
-                    f"RCU restage obstruction: all {self.n_slots} slots are ACTIVE or pinned RETIRED!"
-                )
-            target = free_slots[0]
-            target.state = "STAGING"
-            target.epoch = self._next_epoch
-            target.payload = new_payload
-            target.canary_poisoned = False
+            if not scrub_conflict and free_slots:
+                # Re-check overlap against our own pending `to_scrub` before publishing so we never scrub a re-staged buffer!
+                if to_scrub:
+                    keep_scrub2: List[Any] = []
+                    for item in to_scrub:
+                        if self._payloads_share_memory(new_payload, item):
+                            for idx, entry in enumerate(self._scrubbing_payloads):
+                                if entry is item:
+                                    self._scrubbing_payloads.pop(idx)
+                                    break
+                            to_drop.append(item)
+                        else:
+                            keep_scrub2.append(item)
+                    to_scrub = keep_scrub2
+                target = free_slots[0]
+                target.state = "STAGING"
+                target.epoch = self._next_epoch
+                target.payload = new_payload
+                target.canary_poisoned = False
 
-            # Atomic pointer swap under `_lock`: old ACTIVE -> RETIRED, STAGING -> ACTIVE
-            self._slots[self._active_idx].state = "RETIRED"
-            target.state = "ACTIVE"
-            self._active_idx = target.slot_id
-            committed_epoch = self._next_epoch
-            self._next_epoch += 1
-            self.total_commits += 1
-            self._reclaim_retired_locked()
-            self._cond.notify_all()
-            return committed_epoch
+                self._slots[self._active_idx].state = "RETIRED"
+                target.state = "ACTIVE"
+                self._active_idx = target.slot_id
+                committed_epoch = self._next_epoch
+                self._next_epoch += 1
+                self.total_commits += 1
+                ts_post, td_post = self._detach_retired_locked()
+                to_scrub.extend(ts_post)
+                to_drop.extend(td_post)
+                self._cond.notify_all()
+        self._scrub_and_drop_detached_payloads(to_scrub, to_drop)
+        if scrub_conflict:
+            raise RuntimeError(
+                "RCU in-flight scrub conflict: attempted to commit a payload aliasing an actively scrubbing retired buffer."
+            )
+        if not free_slots:
+            raise RuntimeError(
+                f"RCU restage obstruction: all {self.n_slots} slots are ACTIVE or pinned RETIRED!"
+            )
+        return committed_epoch
 
 
 def _epoch_word(epoch: int, word_idx: int) -> int:
@@ -2113,6 +3408,7 @@ def run_sigkill_wal_crash_harness(
             (cdir / "wal.log").exists()
             or any(cdir.glob("wal.tmp*"))
             or any(cdir.glob("state.tmp*"))
+            or any(cdir.glob("epoch.hwm.tmp*"))
         )
 
         # Verify fail-closed recovery + full cryptographic hash chain + monotonicity + leak bounds
@@ -2135,6 +3431,7 @@ def run_sigkill_wal_crash_harness(
             not (cdir / "wal.log").exists()
             and not any(cdir.glob("wal.tmp*"))
             and not any(cdir.glob("state.tmp*"))
+            and not any(cdir.glob("epoch.hwm.tmp*"))
         )
         chain_valid = bool(recovered.verify_chain())
         min_expected_epoch = max(baseline_epoch, int(mon_state["max_committed_epoch"]))
@@ -2423,13 +3720,35 @@ class NvmlEnergyMonitor:
         p50_latency_ms: Optional[float] = None,
         p99_latency_ms: Optional[float] = None,
     ) -> Dict[str, Any]:
+        vt_i = require_strict_int(verified_tests, "verified_tests", min_value=1)
+        nq_i = require_strict_int(num_queries, "num_queries", min_value=1) if num_queries is not None else None
+        nt_i = require_strict_int(num_tokens, "num_tokens", min_value=1) if num_tokens is not None else None
+        p50_f = (
+            require_finite_float(p50_latency_ms, "p50_latency_ms", min_value=0.0)
+            if p50_latency_ms is not None
+            else None
+        )
+        p99_f = (
+            require_finite_float(p99_latency_ms, "p99_latency_ms", min_value=0.0)
+            if p99_latency_ms is not None
+            else None
+        )
+        idle_f = (
+            require_finite_float(idle_power_w, "idle_power_w", min_value=0.0)
+            if idle_power_w is not None
+            else None
+        )
+        elap_f = (
+            require_finite_float(elapsed_s, "elapsed_s", min_value=0.0)
+            if elapsed_s is not None
+            else None
+        )
         valid_counters = (
             isinstance(start_mj, list)
             and isinstance(end_mj, list)
             and len(start_mj) == len(end_mj)
             and len(start_mj) > 0
-            and isinstance(self.driver_version, str)
-            and len(self.driver_version) > 0
+            and _is_valid_version_anchor_str(self.driver_version)
             and all(
                 not isinstance(a, bool)
                 and not isinstance(b, bool)
@@ -2439,48 +3758,51 @@ class NvmlEnergyMonitor:
                 and b >= a
                 for a, b in zip(start_mj, end_mj)
             )
+            and sum(b - a for a, b in zip(start_mj, end_mj)) > 0
         )
         if valid_counters:
             if start_mj is None or end_mj is None:
                 raise RuntimeError("NVML counters unexpectedly None after validation.")
             delta_mj = int(sum(b - a for a, b in zip(start_mj, end_mj)))
-            delta_j = float(delta_mj) / 1000.0
-            j_per_test_gross = delta_j / float(max(verified_tests, 1))
-            if (
-                idle_power_w is not None
-                and elapsed_s is not None
-                and math.isfinite(idle_power_w)
-                and math.isfinite(elapsed_s)
-                and idle_power_w >= 0.0
-                and elapsed_s >= 0.0
-            ):
-                net_j = max(0.0, delta_j - float(idle_power_w) * float(elapsed_s))
-                j_per_test_net: Any = net_j / float(max(verified_tests, 1))
-                idle_measured = True
-            else:
-                j_per_test_net = ABSTAIN_TOKEN
-                idle_measured = False
-            j_per_query: Any = (
-                delta_j / float(num_queries) if (isinstance(num_queries, int) and num_queries > 0) else ABSTAIN_TOKEN
-            )
-            mj_per_token: Any = (
-                float(delta_mj) / float(num_tokens) if (isinstance(num_tokens, int) and num_tokens > 0) else ABSTAIN_TOKEN
-            )
-            return {
-                "status": "MEASURED",
-                "nvml_driver_version": self.driver_version,
-                "nvml_energy_start_mj": list(start_mj),
-                "nvml_energy_end_mj": list(end_mj),
-                "total_energy_delta_mj": delta_mj,
-                "j_per_verified_test_gross": j_per_test_gross,
-                "j_per_verified_test_net_above_idle": j_per_test_net,
-                "idle_baseline_measured": idle_measured,
-                "idle_power_w": float(idle_power_w) if idle_measured and idle_power_w is not None else ABSTAIN_TOKEN,
-                "j_per_query": j_per_query,
-                "mj_per_token": mj_per_token,
-                "p50_latency_ms": float(p50_latency_ms) if p50_latency_ms is not None else ABSTAIN_TOKEN,
-                "p99_latency_ms": float(p99_latency_ms) if p99_latency_ms is not None else ABSTAIN_TOKEN,
-            }
+            try:
+                delta_mj_f = float(delta_mj)
+                delta_j = delta_mj_f / 1000.0
+                j_per_test_gross = delta_j / float(vt_i)
+                if idle_f is not None and elap_f is not None:
+                    net_j = max(0.0, delta_j - idle_f * elap_f)
+                    j_per_test_net: Any = net_j / float(vt_i)
+                    idle_measured = True
+                else:
+                    j_per_test_net = ABSTAIN_TOKEN
+                    idle_measured = False
+                j_per_query: Any = delta_j / float(nq_i) if nq_i is not None else ABSTAIN_TOKEN
+                mj_per_token: Any = delta_mj_f / float(nt_i) if nt_i is not None else ABSTAIN_TOKEN
+                finite_ok = (
+                    math.isfinite(delta_mj_f)
+                    and math.isfinite(delta_j)
+                    and math.isfinite(j_per_test_gross)
+                    and (not isinstance(j_per_test_net, float) or math.isfinite(j_per_test_net))
+                    and (not isinstance(j_per_query, float) or math.isfinite(j_per_query))
+                    and (not isinstance(mj_per_token, float) or math.isfinite(mj_per_token))
+                )
+            except OverflowError:
+                finite_ok = False
+            if finite_ok:
+                return {
+                    "status": "MEASURED",
+                    "nvml_driver_version": self.driver_version,
+                    "nvml_energy_start_mj": list(start_mj),
+                    "nvml_energy_end_mj": list(end_mj),
+                    "total_energy_delta_mj": delta_mj,
+                    "j_per_verified_test_gross": j_per_test_gross,
+                    "j_per_verified_test_net_above_idle": j_per_test_net,
+                    "idle_baseline_measured": idle_measured,
+                    "idle_power_w": idle_f if idle_measured and idle_f is not None else ABSTAIN_TOKEN,
+                    "j_per_query": j_per_query,
+                    "mj_per_token": mj_per_token,
+                    "p50_latency_ms": p50_f if p50_f is not None else ABSTAIN_TOKEN,
+                    "p99_latency_ms": p99_f if p99_f is not None else ABSTAIN_TOKEN,
+                }
         reason = self.error_reason or "nvml_counter_unavailable"
         if isinstance(start_mj, list) and isinstance(end_mj, list) and len(start_mj) > 0:
             reason = "nvml_nonmonotone_or_invalid_counter"
@@ -2497,8 +3819,8 @@ class NvmlEnergyMonitor:
             "idle_power_w": ABSTAIN_TOKEN,
             "j_per_query": ABSTAIN_TOKEN,
             "mj_per_token": ABSTAIN_TOKEN,
-            "p50_latency_ms": float(p50_latency_ms) if p50_latency_ms is not None else ABSTAIN_TOKEN,
-            "p99_latency_ms": float(p99_latency_ms) if p99_latency_ms is not None else ABSTAIN_TOKEN,
+            "p50_latency_ms": p50_f if p50_f is not None else ABSTAIN_TOKEN,
+            "p99_latency_ms": p99_f if p99_f is not None else ABSTAIN_TOKEN,
         }
 
 
@@ -2511,7 +3833,16 @@ def _is_real_int(val: Any) -> bool:
 
 
 def _is_real_finite_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+    if not isinstance(val, (int, float)) or isinstance(val, bool):
+        return False
+    try:
+        return math.isfinite(float(val))
+    except OverflowError:
+        return False
+
+
+_VERSION_ANCHOR_RE = re.compile(r"^\d+\.\d+(?:[.\-+_A-Za-z0-9]*)?\Z")
+_TP_KEY_RE = re.compile(r"^TP\d+\Z")
 
 
 def _is_valid_live_anchor_str(val: Any) -> bool:
@@ -2521,7 +3852,24 @@ def _is_valid_live_anchor_str(val: Any) -> bool:
     s = val.strip()
     if not s or s == ABSTAIN_TOKEN:
         return False
-    return s.lower() not in {"unknown", "none", "null", "n/a", "unmeasured", "mock"}
+    return s.lower() not in {"unknown", "none", "null", "n/a", "unmeasured", "mock", "fake", "tbd"}
+
+
+def _is_valid_version_anchor_str(val: Any) -> bool:
+    """Require realistic numeric version strings (e.g. `560.35.03`, `12.4`, `2.6.0+cu124`) on live GPU claims."""
+    if not _is_valid_live_anchor_str(val):
+        return False
+    return _VERSION_ANCHOR_RE.match(str(val).strip()) is not None
+
+
+def _reject_duplicate_json_keys(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """`json.loads(..., object_pairs_hook=...)` hook that fails closed on duplicate JSON keys (`2.8b`)."""
+    out: Dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"DUPLICATE_JSON_KEY: key {k!r} appears more than once in JSON object.")
+        out[k] = v
+    return out
 
 
 _HEX64_CHARS = frozenset("0123456789abcdefABCDEF")
@@ -2531,56 +3879,248 @@ def _is_sha256_hex(val: Any) -> bool:
     return isinstance(val, str) and len(val) == 64 and all(ch in _HEX64_CHARS for ch in val)
 
 
+def _is_hex_len(val: Any, length: int) -> bool:
+    return isinstance(val, str) and len(val) == length and all(ch in _HEX64_CHARS for ch in val)
+
+
+def _verify_wave4_stage_observations(stage_key: str, stage_val: Dict[str, Any], expected_seeds: Optional[List[int]]) -> bool:
+    """Independently re-derive Wave 4 stage pass/fail predicates from raw numeric observations
+    (never trusting producer `all_kill_bars_passed` booleans alone, `W09-A60-R2-F05`)!
+    """
+    def _num(obj: Any) -> Optional[float]:
+        if isinstance(obj, dict) and "mean" in obj:
+            obj = obj["mean"]
+        if isinstance(obj, bool) or not isinstance(obj, (int, float)):
+            return None
+        try:
+            v = float(obj)
+        except OverflowError:
+            return None
+        return v if math.isfinite(v) else None
+
+    def _min_num(obj: Any) -> Optional[float]:
+        if isinstance(obj, dict):
+            for k_m in ("min", "mean"):
+                if k_m in obj:
+                    return _num(obj[k_m])
+        return _num(obj)
+
+    def _max_num(obj: Any) -> Optional[float]:
+        if isinstance(obj, dict):
+            for k_m in ("max", "mean"):
+                if k_m in obj:
+                    return _num(obj[k_m])
+        return _num(obj)
+
+    if "kill_bars" in stage_val:
+        kb = stage_val.get("kill_bars")
+        if not isinstance(kb, list) or len(kb) == 0:
+            return False
+
+    if expected_seeds is not None and "seeds" in stage_val:
+        st_seeds = stage_val.get("seeds")
+        if not isinstance(st_seeds, list) or len(st_seeds) != len(expected_seeds):
+            return False
+        if any(isinstance(x, bool) or not isinstance(x, int) for x in st_seeds):
+            return False
+        if len(set(st_seeds)) != len(st_seeds) or st_seeds != expected_seeds:
+            return False
+
+    kl = stage_key.lower()
+    suffix = kl.split("_", 1)[1] if "_" in kl else kl
+    if kl == "stage1_hybrid_memory" or suffix == "hybrid_memory":
+        rec = _num(stage_val.get("recall_at_1"))
+        rec_min = _min_num(stage_val.get("recall_at_1"))
+        if rec is None or rec < 0.99 or rec_min is None or rec_min < 0.99:
+            return False
+        if stage_val.get("hot_eq_cold_all_seeds") is not True:
+            return False
+        if "del_sha_mismatches" in stage_val and (
+            not _is_real_int(stage_val.get("del_sha_mismatches")) or stage_val.get("del_sha_mismatches") != 0
+        ):
+            return False
+    elif kl == "stage2_router_v4_abelian" or suffix == "router_v4_abelian":
+        for int_zero_k in (
+            "logdet_predation_hijacks",
+            "exact_bnb_brute_force_disagreements",
+            "abelian_del_sha_mismatches",
+        ):
+            if not _is_real_int(stage_val.get(int_zero_k)) or stage_val.get(int_zero_k) != 0:
+                return False
+        if stage_val.get("abelian_perm_invariant") is not True:
+            return False
+        if "ppca_models_populated_all_seeds" in stage_val and stage_val.get("ppca_models_populated_all_seeds") is not True:
+            return False
+        if "ppca_broad_and_tight_rivals_ranked_all_seeds" in stage_val and stage_val.get("ppca_broad_and_tight_rivals_ranked_all_seeds") is not True:
+            return False
+    elif kl == "stage3_composition_multitoken" or suffix == "composition_multitoken":
+        es = _max_num(stage_val.get("exact_sum_rel_err"))
+        if es is None or es < 0.0 or es > 1e-10:
+            return False
+        dy_non = _max_num(
+            stage_val.get(
+                "dyadic_v3_group4_non_outlier_rel_err",
+                stage_val.get("dyadic_v3_g4_non_outlier_rel_err", stage_val.get("dyadic_v3_non_outlier_rel_err")),
+            )
+        )
+        if dy_non is None or dy_non < 0.0 or dy_non > 0.05:
+            return False
+        if "dyadic_v3_group64_control_failed_gt_5pct" in stage_val and stage_val.get("dyadic_v3_group64_control_failed_gt_5pct") is not True:
+            return False
+        if "dyadic_v3_group64_control_exceeds_5pct" in stage_val and stage_val.get("dyadic_v3_group64_control_exceeds_5pct") is not True:
+            return False
+    elif kl == "stage4_lemma_cpp_dixon_32kib" or suffix == "lemma_cpp_dixon_32kib":
+        ce_max = _max_num(
+            stage_val.get("max_outside_ce_drift_nats", stage_val.get("lemma_cpp_max_outside_ce_nats"))
+        )
+        if ce_max is None or ce_max < 0.0 or ce_max > 1e-9:
+            return False
+        if "dixon_64_exact_zero_residual_all_seeds" in stage_val and stage_val.get("dixon_64_exact_zero_residual_all_seeds") is not True:
+            return False
+        if "zero_copy_epoch_shared_all_seeds" in stage_val and stage_val.get("zero_copy_epoch_shared_all_seeds") is not True:
+            return False
+        pkt_b = _max_num(stage_val.get("packet_bytes", stage_val.get("max_packet_bytes")))
+        if pkt_b is None or pkt_b < 0.0 or pkt_b > 32768.0:
+            return False
+    elif kl == "stage5_mw_e4_layout_b_cuda" or suffix == "mw_e4_layout_b_cuda":
+        if not _is_real_int(stage_val.get("mw_e4_layout_b_bytes_per_elem")) or stage_val.get("mw_e4_layout_b_bytes_per_elem") != 40:
+            return False
+        if not _is_real_int(stage_val.get("mw_e4_layout_b_kulisch_mismatches")) or stage_val.get("mw_e4_layout_b_kulisch_mismatches") != 0:
+            return False
+        if not _is_real_int(stage_val.get("mw_e5_kulisch_mismatches")) or stage_val.get("mw_e5_kulisch_mismatches") != 0:
+            return False
+        if "leftpad_attention_mismatches" in stage_val and (
+            not _is_real_int(stage_val.get("leftpad_attention_mismatches")) or stage_val.get("leftpad_attention_mismatches") != 0
+        ):
+            return False
+        if "make_fx_single_graph_exact" in stage_val and stage_val.get("make_fx_single_graph_exact") is not True:
+            return False
+    return True
+
+
 def _summarize_receipt_scientific_status(
     receipt_payload: Dict[str, Any],
     expected_stages: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Inspect stage execution completeness & kill-bar outcomes without masking failures."""
+    """Inspect stage execution completeness & kill-bar outcomes strictly (positive whitelist, zero masking,
+    plus independent re-derivation of Wave 4 thresholds, unique seeds, and live backbone outcomes, `W09-A60-R2-F04/F05`).
+    """
     skipped_stages: List[str] = []
     failed_kill_bar_stages: List[str] = []
     executed_stage_keys: List[str] = []
 
+    # Validate unique non-empty `seeds_executed` if declared (`W09-A60-R2-F05`)
+    expected_seeds: Optional[List[int]] = None
+    seeds_valid = True
+    if "seeds_executed" in receipt_payload:
+        raw_seeds = receipt_payload.get("seeds_executed")
+        if (
+            not isinstance(raw_seeds, list)
+            or len(raw_seeds) == 0
+            or any(isinstance(x, bool) or not isinstance(x, int) for x in raw_seeds)
+            or len(set(raw_seeds)) != len(raw_seeds)
+        ):
+            seeds_valid = False
+        else:
+            expected_seeds = list(raw_seeds)
+
     for k, v in sorted(receipt_payload.items()):
-        if not (isinstance(k, str) and k.startswith("stage") and isinstance(v, dict)):
+        if not isinstance(k, str):
             continue
-        if v.get("status") == "SKIPPED":
+        kl = k.lower()
+        if not kl.startswith("stage") or kl == "stages_executed":
+            continue
+        if not isinstance(v, dict):
             skipped_stages.append(k)
+            failed_kill_bar_stages.append(k)
+            continue
+        if "status" in v:
+            raw_st = v.get("status")
+            if not isinstance(raw_st, str):
+                executed_stage_keys.append(k)
+                failed_kill_bar_stages.append(k)
+                continue
+            st_u = raw_st.strip().upper()
+            if st_u in ("SKIPPED", "NOT_RUN", "UNRUN", "PENDING", "ABSTAIN", "UNMEASURED_ABSTAIN") or raw_st == ABSTAIN_TOKEN:
+                skipped_stages.append(k)
+                continue
+            executed_stage_keys.append(k)
+            if raw_st != "PASS" or v.get("all_kill_bars_passed") is not True or not _verify_wave4_stage_observations(k, v, expected_seeds):
+                failed_kill_bar_stages.append(k)
         else:
             executed_stage_keys.append(k)
-            if v.get("all_kill_bars_passed") is False:
+            if v.get("all_kill_bars_passed") is not True or not _verify_wave4_stage_observations(k, v, expected_seeds):
                 failed_kill_bar_stages.append(k)
 
-    missing_manifest_stages: List[str] = []
-    if expected_stages is not None:
-        exec_list = receipt_payload.get("stages_executed")
-        if isinstance(exec_list, list):
-            exec_set = {str(s).strip().lower() for s in exec_list}
-            missing_manifest_stages = [
-                str(s) for s in expected_stages if str(s).strip().lower() not in exec_set
-            ]
+    # Verify live backbone outcomes when declared (`W09-A60-R2-F04`)
+    if not seeds_valid:
+        failed_kill_bar_stages.append("seeds_executed")
+    if "all_stages_passed" in receipt_payload and receipt_payload.get("all_stages_passed") is not True:
+        failed_kill_bar_stages.append("all_stages_passed")
+    if "live_backbones_all_passed" in receipt_payload and receipt_payload.get("live_backbones_all_passed") is not True:
+        failed_kill_bar_stages.append("live_backbones")
+    is_offline_cpu_tag = str(receipt_payload.get("epistemic_tag", "")).strip() == "OFFLINE_SELF_VERIFICATION_CPU"
+    if "live_backbones" in receipt_payload:
+        lb_obj = receipt_payload.get("live_backbones")
+        if not isinstance(lb_obj, dict) or (len(lb_obj) == 0 and not is_offline_cpu_tag):
+            if "live_backbones" not in failed_kill_bar_stages:
+                failed_kill_bar_stages.append("live_backbones")
         else:
-            # Check stage dict keys (e.g., stage1_track2 -> track2) for non-skipped presence
-            present_suffixes = {
-                k.split("_", 1)[1].lower()
-                for k in executed_stage_keys
-                if "_" in k
-            }
-            missing_manifest_stages = [
-                str(s) for s in expected_stages if str(s).strip().lower() not in present_suffixes
-            ]
+            for bk_name, bk_rec in lb_obj.items():
+                if (
+                    not isinstance(bk_rec, dict)
+                    or bk_rec.get("status") != "PASS"
+                    or bk_rec.get("model_id") != bk_name
+                    or bk_rec.get("hot_eq_cold") is not True
+                ):
+                    failed_kill_bar_stages.append(f"live_backbone:{bk_name}")
+
+    present_stage_names: set[str] = set()
+    for k in executed_stage_keys:
+        present_stage_names.add(k.lower())
+        if "_" in k:
+            present_stage_names.add(k.split("_", 1)[1].lower())
+
+    missing_manifest_stages: List[str] = []
+    empty_expected_stages = expected_stages is not None and len(expected_stages) == 0
+    if expected_stages is not None:
+        for s in expected_stages:
+            sn = str(s).strip().lower()
+            if sn not in present_stage_names:
+                missing_manifest_stages.append(str(s))
+
+    unbacked_declared_stages: List[str] = []
+    exec_list = receipt_payload.get("stages_executed")
+    if isinstance(exec_list, list):
+        for s in exec_list:
+            sn = str(s).strip().lower()
+            if sn not in present_stage_names:
+                unbacked_declared_stages.append(str(s))
 
     raw_tests = receipt_payload.get("tests")
     tests = raw_tests if isinstance(raw_tests, dict) else {}
     sr47_present = sorted(
         tid for tid in ("c1", "c2", "c3", "c4", "c5", "c6", "c7") if isinstance(tests.get(tid), dict)
     )
+    # Require >= 1 executed stage and reject empty manifest stages list (`VF-0327`)
+    has_required_stages = (len(executed_stage_keys) > 0) and (not empty_expected_stages)
     return {
         "executed_stage_keys": executed_stage_keys,
         "skipped_stages": skipped_stages,
         "missing_manifest_stages": missing_manifest_stages,
+        "unbacked_declared_stages": unbacked_declared_stages,
         "failed_kill_bar_stages": failed_kill_bar_stages,
-        "all_manifest_stages_complete": (len(skipped_stages) == 0 and len(missing_manifest_stages) == 0),
-        "all_executed_kill_bars_passed": len(failed_kill_bar_stages) == 0,
+        "all_manifest_stages_complete": (
+            has_required_stages
+            and len(skipped_stages) == 0
+            and len(missing_manifest_stages) == 0
+            and len(unbacked_declared_stages) == 0
+        ),
+        "all_executed_kill_bars_passed": (
+            has_required_stages
+            and len(failed_kill_bar_stages) == 0
+            and len(unbacked_declared_stages) == 0
+        ),
         "sr47_tests_present": sr47_present,
     }
 
@@ -2596,24 +4136,28 @@ def audit_silicon_receipt(
     require_complete_stages: bool = False,
     require_kill_bars_passed: bool = False,
 ) -> Dict[str, Any]:
-    """Fail-closed Pass-5 §2.3 / SR-47 silicon receipt auditor enforcing NEG_01..NEG_05
-    (plus optional strict code-anchor, stage-completeness `NEG_07`, and kill-bar `NEG_08` checks):
+    """Fail-closed Pass-5 §2.3 / SR-47 silicon receipt auditor enforcing NEG_01..NEG_08.
+
+    Positive-whitelist hardening:
+      - Rejects ANY non-finite float (`NaN`/`±Inf`) or non-`str` key anywhere in `receipt_payload`.
       - NEG_01: Manifest SHA-256 present (strict 64 hex chars) and matches expected canonical manifest hash.
       - NEG_02: Environment anchors present (`kernel_source_sha256` strict 64 hex chars, `python_version`,
-                plus `driver_version`, `cuda_version`, `torch_version` on live GPU claims, `gpu_count >= 2`
-                on `LIVE_MULTIGPU_SILICON`, and exact equality with `expected_kernel_sha` / `expected_script_sha`
-                whenever supplied).
+                plus realistic numeric `driver_version`, `cuda_version`, `torch_version` on live GPU claims,
+                `gpu_count >= 1` on live GPU and `>= 2` on `MULTI*GPU`, and exact equality with
+                `expected_kernel_sha` / `expected_script_sha` whenever supplied).
       - NEG_03: `tests` MUST be a non-empty dict; `all_planes_passed` (if present) MUST be `True`;
-                no test may report `KILLED`/`FAIL`/`ERROR` or non-dict structure; every executed test
-                claiming PASS MUST have `control_failed=True`, raw positive-control failure counter > 0,
-                AND zero primary-arm invariant violations.
+                EVERY entry in `tests` (both `c1..c7` AND any custom test keys) MUST be a valid passing dict;
+                EVERY entry in `planes` (if present) MUST be a dict with `passed is True`;
+                every SR-47 hardware test claiming PASS MUST have `control_failed is True`, positive control
+                mismatch > 0, and zero primary-arm invariant violations (`c2` `TP\\d+` keys & exact cancellation,
+                `c6` `total_cuts > 0` & `temp_cleanup_ok is True` when present).
       - NEG_04: C.3 (if executed) `hot_kv_sha256 == cold_kv_sha256` (strict 64 hex chars) and
                 `cold_byte_mismatches == 0`.
-      - NEG_05: C.5 (if executed) any numeric energy metric MUST be backed by valid non-bool,
-                non-negative, monotonic (`end >= start`) NVML hardware counters, driver anchor,
-                and exact integer delta consistency (`total_energy_delta_mj == sum(end - start)`).
-      - NEG_07 (when `require_complete_stages=True`): zero skipped or missing manifest stages.
-      - NEG_08 (when `require_kill_bars_passed=True`): zero stages with `all_kill_bars_passed == False`.
+      - NEG_05: C.5 (if executed) validates NVML list & scalar hardware counters unconditionally (no scalar
+                fallback masking corrupt/bool lists), blocks `0.0` / `1e-300` energy spoofing and absurd
+                `idle_power_w`, and checks tight relative consistency against `delta_mj / 1000.0`.
+      - NEG_07 (when `require_complete_stages=True`): zero skipped, missing, or unbacked declared stages.
+      - NEG_08 (when `require_kill_bars_passed=True`): every stage strictly `PASS` with `all_kill_bars_passed is True`.
     """
     if not isinstance(receipt_payload, dict):
         return {
@@ -2630,6 +4174,7 @@ def audit_silicon_receipt(
                 "executed_stage_keys": [],
                 "skipped_stages": [],
                 "missing_manifest_stages": [],
+                "unbacked_declared_stages": [],
                 "failed_kill_bar_stages": [],
                 "all_manifest_stages_complete": False,
                 "all_executed_kill_bars_passed": False,
@@ -2639,6 +4184,32 @@ def audit_silicon_receipt(
 
     reasons: List[str] = []
     checks: Dict[str, bool] = {}
+
+    # Reject NaN / ±Inf / non-str dict keys / huge ints anywhere in receipt_payload (`2.8a`, `W01-A06-F08`)
+    try:
+        sanitize_for_json(receipt_payload)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return {
+            "verdict": "REJECT_ABSTAIN",
+            "reason_codes": ["NEG_00_NON_CANONICAL_OR_NONFINITE_PAYLOAD"],
+            "checks": {
+                "NEG_01_manifest_sha_integrity": False,
+                "NEG_02_environment_and_kernel_anchors": False,
+                "NEG_03_positive_controls_failed": False,
+                "NEG_04_hot_cold_byte_hash_exact": False,
+                "NEG_05_nvml_energy_anchor_integrity": False,
+            },
+            "scientific_summary": {
+                "executed_stage_keys": [],
+                "skipped_stages": [],
+                "missing_manifest_stages": [],
+                "unbacked_declared_stages": [],
+                "failed_kill_bar_stages": [],
+                "all_manifest_stages_complete": False,
+                "all_executed_kill_bars_passed": False,
+                "sr47_tests_present": [],
+            },
+        }
 
     rec_msha = receipt_payload.get("manifest_sha256")
     neg01_ok = (
@@ -2654,6 +4225,10 @@ def audit_silicon_receipt(
     env: Optional[Dict[str, Any]] = raw_env if isinstance(raw_env, dict) else None
     rec_ksha = env.get("kernel_source_sha256") if env is not None else None
     has_kernel_sha = _is_sha256_hex(rec_ksha)
+    rec_tree_sha = env.get("engine_source_tree_sha256") if env is not None else None
+    tree_sha_ok = (rec_tree_sha is None) or (
+        _is_sha256_hex(rec_tree_sha) and has_kernel_sha and hmac.compare_digest(rec_tree_sha, rec_ksha)
+    )
     kernel_sha_match = (expected_kernel_sha is None) or (
         _is_sha256_hex(expected_kernel_sha) and has_kernel_sha and hmac.compare_digest(rec_ksha, expected_kernel_sha)
     )
@@ -2663,31 +4238,46 @@ def audit_silicon_receipt(
     )
     has_py = env is not None and _is_valid_live_anchor_str(env.get("python_version"))
     epistemic_tag = receipt_payload.get("epistemic_tag")
+    tag_valid_str = isinstance(epistemic_tag, str) and len(epistemic_tag.strip()) > 0
     tag_has_whitespace_tamper = isinstance(epistemic_tag, str) and (epistemic_tag != epistemic_tag.strip())
     tag_upper = epistemic_tag.strip().upper() if isinstance(epistemic_tag, str) else ""
-    is_multigpu_claim = ("MULTIGPU" in tag_upper) or (tag_upper == "LIVE_MULTIGPU_SILICON")
-    is_live_claim = require_live_gpu_anchors or ("LIVE" in tag_upper)
+    is_multigpu_claim = ("MULTI" in tag_upper and "GPU" in tag_upper) or ("MULTIGPU" in tag_upper)
+    is_live_claim = (
+        require_live_gpu_anchors
+        or ("LIVE" in tag_upper)
+        or ("ON_SILICON" in tag_upper)
+        or ("SILICON" in tag_upper and "OFFLINE" not in tag_upper)
+        or ("A100" in tag_upper)
+        or ("H100" in tag_upper)
+        or is_multigpu_claim
+    )
     if is_live_claim:
         has_live = env is not None and all(
-            _is_valid_live_anchor_str(env.get(k))
+            _is_valid_version_anchor_str(env.get(k))
             for k in ("driver_version", "cuda_version", "torch_version")
         )
-        has_multigpu = (not is_multigpu_claim) or (
-            env is not None and _is_real_int(env.get("gpu_count")) and env["gpu_count"] >= 2
-        )
+        gpu_cnt = env.get("gpu_count") if env is not None else None
+        # Require explicit integer gpu_count >= 1 on live GPU claims (`VF-0658`) and >= 2 on multi-GPU (`VF-0328`)
+        has_gpu_cnt_ok = _is_real_int(gpu_cnt) and gpu_cnt >= 1
+        has_multigpu = (not is_multigpu_claim) or (_is_real_int(gpu_cnt) and gpu_cnt >= 2)
         neg02_ok = (
-            not tag_has_whitespace_tamper
+            tag_valid_str
+            and not tag_has_whitespace_tamper
             and has_kernel_sha
+            and tree_sha_ok
             and kernel_sha_match
             and script_sha_match
             and has_py
             and has_live
+            and has_gpu_cnt_ok
             and has_multigpu
         )
     else:
         neg02_ok = (
-            not tag_has_whitespace_tamper
+            tag_valid_str
+            and not tag_has_whitespace_tamper
             and has_kernel_sha
+            and tree_sha_ok
             and kernel_sha_match
             and script_sha_match
             and has_py
@@ -2708,20 +4298,45 @@ def audit_silicon_receipt(
         neg03_ok = False
     else:
         tests = raw_tests
-        neg03_ok = (len(tests) > 0) or (len(sci["executed_stage_keys"]) > 0)
+        neg03_ok = len(tests) > 0
 
     if "all_planes_passed" in receipt_payload and receipt_payload.get("all_planes_passed") is not True:
         neg03_ok = False
+    if "all_stages_passed" in receipt_payload and receipt_payload.get("all_stages_passed") is not True:
+        neg03_ok = False
+
+    # Positive-whitelist EVERY plane entry if `planes` dict is present (`2.3`)
+    if neg03_ok and "planes" in receipt_payload:
+        planes = receipt_payload.get("planes")
+        if not isinstance(planes, dict) or len(planes) == 0:
+            neg03_ok = False
+        else:
+            for pv in planes.values():
+                if not isinstance(pv, dict) or pv.get("passed") is not True:
+                    neg03_ok = False
+                    break
 
     passed_hw_tests = 0
     if neg03_ok:
-        for tid in ("c1", "c2", "c3", "c4", "c6", "c7"):
-            if tid not in tests:
-                continue
-            t = tests.get(tid)
+        known_hw_ids = {"c1", "c2", "c3", "c4", "c6", "c7"}
+        for tid, t in tests.items():
             if not isinstance(t, dict):
                 neg03_ok = False
                 break
+            if tid == "c5":
+                # Handled strictly under NEG_05 below
+                continue
+            if tid not in known_hw_ids:
+                # Positive-whitelist EVERY extra test key (`VF-0659`: reject 0/None, not just literal False!)
+                if (
+                    t.get("status") != "PASS"
+                    or ("passed" in t and t.get("passed") is not True)
+                    or ("control_failed" in t and t.get("control_failed") is not True)
+                    or ("all_kill_bars_passed" in t and t.get("all_kill_bars_passed") is not True)
+                ):
+                    neg03_ok = False
+                    break
+                continue
             t_status = t.get("status")
             if t_status != "PASS":
                 neg03_ok = False
@@ -2742,9 +4357,14 @@ def audit_silicon_receipt(
                 if not _is_real_int(t.get("control_total_mismatches")) or t["control_total_mismatches"] <= 0:
                     neg03_ok = False
                 tp_mm = t.get("tp_mismatches")
-                if not isinstance(tp_mm, dict) or len(tp_mm) == 0 or any(
-                    (not _is_real_int(v)) or v != 0 for v in tp_mm.values()
+                if (
+                    not isinstance(tp_mm, dict)
+                    or len(tp_mm) == 0
+                    or any((not isinstance(k_tp, str)) or (_TP_KEY_RE.match(k_tp) is None) for k_tp in tp_mm.keys())
+                    or any((not _is_real_int(v)) or v != 0 for v in tp_mm.values())
                 ):
+                    neg03_ok = False
+                if "kulisch_cancellation_1e20_plus_1_exact" in t and t["kulisch_cancellation_1e20_plus_1_exact"] is not True:
                     neg03_ok = False
             elif tid == "c3":
                 if not _is_real_int(t.get("control_kv_byte_mismatches")) or t["control_kv_byte_mismatches"] <= 0:
@@ -2765,6 +4385,12 @@ def audit_silicon_receipt(
                     (k not in t) or (not _is_real_int(t[k])) or t[k] != 0
                     for k in ("torn_states", "lost_committed_txns", "uncommitted_leaks")
                 ):
+                    neg03_ok = False
+                if "total_cuts" in t and (not _is_real_int(t["total_cuts"]) or t["total_cuts"] <= 0):
+                    neg03_ok = False
+                if "unclean_gc_leaks" in t and (not _is_real_int(t["unclean_gc_leaks"]) or t["unclean_gc_leaks"] != 0):
+                    neg03_ok = False
+                if "temp_cleanup_ok" in t and t["temp_cleanup_ok"] is not True:
                     neg03_ok = False
                 for bool_flag in (
                     "chain_valid_all",
@@ -2820,6 +4446,25 @@ def audit_silicon_receipt(
                 and c3["cold_byte_mismatches"] == 0
             ):
                 neg04_ok = False
+    # Also enforce Plane-2 Hot == Cold digest equality whenever `planes.plane2_router_and_hot_eq_cold` is present (`VF-0659`)
+    planes_obj = receipt_payload.get("planes")
+    if neg04_ok and isinstance(planes_obj, dict) and isinstance(planes_obj.get("plane2_router_and_hot_eq_cold"), dict):
+        p2 = planes_obj["plane2_router_and_hot_eq_cold"]
+        for hk, ck in (
+            ("hot_serve_digest", "cold_serve_digest"),
+            ("hot_router_sha256", "cold_router_sha256"),
+            ("hot_heads_sha256", "cold_heads_sha256"),
+            ("hot_logits_sha256", "cold_logits_sha256"),
+            ("hot_logit_sha256", "cold_logit_sha256"),
+        ):
+            if hk in p2 or ck in p2:
+                hv, cv = p2.get(hk), p2.get(ck)
+                if not (_is_sha256_hex(hv) and _is_sha256_hex(cv) and hmac.compare_digest(hv.lower(), cv.lower())):
+                    neg04_ok = False
+        if "max_abs_logit_diff" in p2 and (
+            not _is_real_finite_number(p2["max_abs_logit_diff"]) or float(p2["max_abs_logit_diff"]) != 0.0
+        ):
+            neg04_ok = False
     checks["NEG_04_hot_cold_byte_hash_exact"] = neg04_ok
     if not neg04_ok:
         reasons.append("NEG_04_HOT_COLD_BYTE_HASH_MISMATCH")
@@ -2831,8 +4476,7 @@ def audit_silicon_receipt(
             neg05_ok = False
         else:
             c5_status = c5.get("status")
-            if c5_status is not None and c5_status not in ("MEASURED", "UNMEASURED_ABSTAIN"):
-                neg05_ok = False
+            has_c5_status = "status" in c5
             energy_fields = (
                 "j_per_verified_test_gross",
                 "j_per_verified_test_net_above_idle",
@@ -2845,19 +4489,53 @@ def audit_silicon_receipt(
             scalar_counter_fields = ("energy_before_mj", "energy_after_mj", "total_energy_delta_mj")
             raw_vals = [c5.get(k) for k in energy_fields]
             raw_counters = [c5.get(k) for k in scalar_counter_fields]
-            # Strict typing on EVERY energy field: ONLY None, ABSTAIN_TOKEN, or non-bool finite number >= 0.0!
+            claims_numeric_pre = any(_is_real_finite_number(v) for v in raw_vals)
+            # Explicit status required unless omitted-status dict carries full numeric energy metrics
+            # (which then undergo full hardware-counter, driver, and positive-delta verification below).
+            if has_c5_status:
+                if c5_status not in ("MEASURED", "UNMEASURED_ABSTAIN"):
+                    neg05_ok = False
+            elif not claims_numeric_pre:
+                neg05_ok = False
             for v in raw_vals:
                 if v is None or v == ABSTAIN_TOKEN:
                     continue
                 if not _is_real_finite_number(v) or float(v) < 0.0:
                     neg05_ok = False
             if any(
-                isinstance(v, bool) or (isinstance(v, float) and not math.isfinite(v))
+                (v is not None and v != ABSTAIN_TOKEN and (not _is_real_int(v) or v < 0))
                 for v in raw_counters
             ):
                 neg05_ok = False
 
-            # Validate scalar energy_before_mj / energy_after_mj consistency if present
+            # Physical sanity bound on idle_power_w (`<= 10000 W` node cap; blocks `1e300` spoof `2.6`!)
+            if neg05_ok and _is_real_finite_number(c5.get("idle_power_w")):
+                if float(c5["idle_power_w"]) > 10_000.0:
+                    neg05_ok = False
+
+            # UNCONDITIONALLY validate nvml_energy_start_mj / nvml_energy_end_mj whenever present & not None!
+            # Prevents bool/rolled-back lists from being silently bypassed via scalar fallback or ABSTAIN (`2.4`/`2.5`)!
+            s_mj = c5.get("nvml_energy_start_mj")
+            e_mj = c5.get("nvml_energy_end_mj")
+            has_list_counters = (s_mj is not None) or (e_mj is not None)
+            valid_lists = False
+            list_delta_mj: Optional[int] = None
+            if neg05_ok and has_list_counters:
+                if not (
+                    isinstance(s_mj, list)
+                    and isinstance(e_mj, list)
+                    and len(s_mj) > 0
+                    and len(s_mj) == len(e_mj)
+                    and all(
+                        _is_real_int(a) and _is_real_int(b) and a >= 0 and b >= a
+                        for a, b in zip(s_mj, e_mj)
+                    )
+                ):
+                    neg05_ok = False
+                else:
+                    valid_lists = True
+                    list_delta_mj = int(sum(b - a for a, b in zip(s_mj, e_mj)))
+
             has_before = c5.get("energy_before_mj") not in (None, ABSTAIN_TOKEN)
             has_after = c5.get("energy_after_mj") not in (None, ABSTAIN_TOKEN)
             valid_scalar_counters = False
@@ -2872,45 +4550,45 @@ def audit_silicon_receipt(
                     scalar_delta_mj = a_mj - b_mj
 
             claims_numeric = any(_is_real_finite_number(v) for v in raw_vals)
-            if neg05_ok and c5_status == "UNMEASURED_ABSTAIN" and claims_numeric:
+            has_any_populated_counter = (
+                has_list_counters
+                or has_before
+                or has_after
+                or (c5.get("total_energy_delta_mj") not in (None, ABSTAIN_TOKEN))
+            )
+            if neg05_ok and c5_status == "UNMEASURED_ABSTAIN" and (claims_numeric or has_any_populated_counter):
                 neg05_ok = False
-            if neg05_ok and claims_numeric:
-                s_mj = c5.get("nvml_energy_start_mj")
-                e_mj = c5.get("nvml_energy_end_mj")
+            if neg05_ok and c5_status == "MEASURED" and not claims_numeric:
+                neg05_ok = False
+            if neg05_ok and (claims_numeric or c5_status == "MEASURED"):
                 drv = c5.get("nvml_driver_version") or (env.get("driver_version") if isinstance(env, dict) else None)
-                valid_lists = (
-                    isinstance(s_mj, list)
-                    and isinstance(e_mj, list)
-                    and len(s_mj) > 0
-                    and len(s_mj) == len(e_mj)
-                    and all(
-                        _is_real_int(a) and _is_real_int(b) and a >= 0 and b >= a
-                        for a, b in zip(s_mj, e_mj)
-                    )
-                )
-                list_delta_mj: Optional[int] = (
-                    int(sum(b - a for a, b in zip(s_mj, e_mj))) if valid_lists else None
-                )
-                if not ((valid_lists or valid_scalar_counters) and _is_valid_live_anchor_str(drv)):
+                if not ((valid_lists or valid_scalar_counters) and _is_valid_version_anchor_str(drv)):
                     neg05_ok = False
                 elif valid_lists and valid_scalar_counters and list_delta_mj != scalar_delta_mj:
                     neg05_ok = False
                 else:
                     delta_mj = list_delta_mj if list_delta_mj is not None else scalar_delta_mj
-                    if delta_mj is None:
+                    if delta_mj is None or delta_mj <= 0:
                         neg05_ok = False
                     else:
                         if "total_energy_delta_mj" in c5 and c5["total_energy_delta_mj"] is not None:
                             if not _is_real_int(c5["total_energy_delta_mj"]) or c5["total_energy_delta_mj"] != delta_mj:
                                 neg05_ok = False
-                        # Block zero-energy spoofing (`start=[0], end=[0]`, delta_mj == 0) when claiming numeric Joules
-                        if delta_mj <= 0:
-                            neg05_ok = False
                         if neg05_ok:
-                            expected_gross_j = float(delta_mj) / 1000.0
-                            tol_j = max(1e-2, 1e-4 * expected_gross_j)
+                            if not _is_real_finite_number(delta_mj):
+                                neg05_ok = False
+                            else:
+                                delta_mj_f = float(delta_mj)
+                                expected_gross_j = delta_mj_f / 1000.0
+                                if not math.isfinite(expected_gross_j):
+                                    neg05_ok = False
+                        if neg05_ok:
+                            # Tight relative tolerance (blocks `gross_energy_j == 0.0` spoof at small `delta_mj` `2.6`!)
+                            tol_j = max(1e-6, 1e-2 * expected_gross_j)
+                            min_phys_j = 1e-9  # Blocks `1e-300` sub-nanojoule spoofs (`2.6`)
                             if _is_real_finite_number(c5.get("gross_energy_j")):
-                                if abs(float(c5["gross_energy_j"]) - expected_gross_j) > tol_j:
+                                gj = float(c5["gross_energy_j"])
+                                if gj < min_phys_j or abs(gj - expected_gross_j) > tol_j:
                                     neg05_ok = False
                             if _is_real_finite_number(c5.get("net_energy_j")):
                                 net_j = float(c5["net_energy_j"])
@@ -2920,7 +4598,7 @@ def audit_silicon_receipt(
                                     neg05_ok = False
                             if _is_real_finite_number(c5.get("j_per_verified_test_gross")):
                                 jg = float(c5["j_per_verified_test_gross"])
-                                if jg <= 0.0 or jg > expected_gross_j + tol_j:
+                                if jg < min_phys_j or jg > expected_gross_j + tol_j:
                                     neg05_ok = False
                             if _is_real_finite_number(c5.get("j_per_verified_test_net_above_idle")):
                                 jn = float(c5["j_per_verified_test_net_above_idle"])
@@ -2930,11 +4608,11 @@ def audit_silicon_receipt(
                                     neg05_ok = False
                             if _is_real_finite_number(c5.get("j_per_query")):
                                 jq = float(c5["j_per_query"])
-                                if jq <= 0.0 or jq > expected_gross_j + tol_j:
+                                if jq < min_phys_j or jq > expected_gross_j + tol_j:
                                     neg05_ok = False
                             if _is_real_finite_number(c5.get("mj_per_token")):
                                 mt = float(c5["mj_per_token"])
-                                if mt <= 0.0 or mt > float(delta_mj) + 1e-6:
+                                if mt < min_phys_j or mt > float(delta_mj) + 1e-6:
                                     neg05_ok = False
     checks["NEG_05_nvml_energy_anchor_integrity"] = neg05_ok
     if not neg05_ok:
@@ -2959,12 +4637,381 @@ def audit_silicon_receipt(
     }
 
 
+_BENCHMARK_ENVELOPE_SCHEMAS: frozenset[str] = frozenset({
+    "jubilee_v4_signed_envelope_v1",
+    "jubilee_v5_signed_envelope_v1",
+    "jubilee_v5_stage5_signed_envelope_v1",
+    "jubilee_v51_stage6_receipt_v1",
+    "jubilee_p1_p4_receipt_v1",
+    "jubilee_v60_stage7_envelope_v1",
+    "jubilee_v70_stage8_signed_envelope_v1",
+    "jubilee_v80_stage9_signed_envelope_v1",
+    "jubilee_v90_stage10_signed_envelope_v1",
+    "jubilee_v100_stage11_signed_envelope_v1",
+})
+
+
+def _get_benchmark_envelope_schema(envelope: Any) -> Optional[str]:
+    """Return the whitelisted v4..v10 GPU benchmark envelope schema identifier, or None."""
+    if not isinstance(envelope, dict):
+        return None
+    for key in ("schema", "schema_version"):
+        val = envelope.get(key)
+        if isinstance(val, str) and val in _BENCHMARK_ENVELOPE_SCHEMAS:
+            return val
+    return None
+
+
+def _audit_benchmark_signed_envelope(
+    envelope: Dict[str, Any],
+    payload: Dict[str, Any],
+    bench_schema: str,
+    *,
+    resolved_manifest_sha: str,
+    manifest_obj: Optional[Dict[str, Any]],
+    manifest_load_error: Optional[str],
+    manifest_mismatch_error: bool,
+    root_credential: Optional[RootCredential],
+    expected_public_key_hex: Optional[str],
+    require_live_gpu_anchors: bool,
+    expected_kernel_sha: Optional[str],
+    expected_script_sha: Optional[str],
+    require_complete_stages: bool,
+    require_kill_bars_passed: bool,
+    require_signature: bool,
+    allow_dev_signing_mode: bool,
+) -> Dict[str, Any]:
+    """Fail-closed verifier branch for whitelisted v4..v10 GPU benchmark signed envelopes (`B06-F06`)."""
+    from ._ed25519 import ed25519_verify
+
+    reasons: List[str] = []
+    checks: Dict[str, bool] = {}
+
+    # Reject mixed SR-47 / benchmark envelope smuggling
+    mixed_schema_conflict = (
+        ("tests" in payload)
+        or ("environment_anchors" in payload)
+        or ("ed25519_signature" in envelope)
+        or ("hmac_signature" in envelope)
+    )
+    if mixed_schema_conflict:
+        reasons.append("NEG_00_MIXED_RECEIPT_SCHEMA")
+    if "ed25519_verified_offline" in envelope and envelope.get("ed25519_verified_offline") is not True:
+        reasons.append("NEG_06_INVALID_ED25519_SIGNATURE")
+    if "signature_scheme" in envelope and envelope.get("signature_scheme") is not None:
+        ss = envelope.get("signature_scheme")
+        if not isinstance(ss, str) or ss.strip().lower() != "ed25519":
+            reasons.append("NEG_06_INVALID_ED25519_SIGNATURE")
+
+    # NEG_01: Manifest SHA-256 + manifest/payload source-tree SHA agreement
+    rec_msha = payload.get("manifest_sha256")
+    rec_tree_sha = payload.get("engine_source_tree_sha256")
+    manifest_tree_ok = True
+    if isinstance(manifest_obj, dict) and "engine_source_tree_sha256" in manifest_obj:
+        man_tree = manifest_obj.get("engine_source_tree_sha256")
+        manifest_tree_ok = (
+            _is_sha256_hex(man_tree)
+            and _is_sha256_hex(rec_tree_sha)
+            and hmac.compare_digest(str(man_tree).lower(), str(rec_tree_sha).lower())
+        )
+    neg01_ok = (
+        manifest_load_error is None
+        and not manifest_mismatch_error
+        and _is_sha256_hex(resolved_manifest_sha)
+        and _is_sha256_hex(rec_msha)
+        and hmac.compare_digest(str(rec_msha).lower(), resolved_manifest_sha.lower())
+        and manifest_tree_ok
+    )
+    checks["NEG_01_manifest_sha_integrity"] = neg01_ok
+    if manifest_load_error is not None and "NEG_01_MANIFEST_LOAD_ERROR" not in reasons:
+        reasons.append("NEG_01_MANIFEST_LOAD_ERROR")
+    if not neg01_ok and "NEG_01_MANIFEST_SHA_MISMATCH" not in reasons:
+        reasons.append("NEG_01_MANIFEST_SHA_MISMATCH")
+
+    # NEG_02: Hardware & source-tree anchors + DEV signing-mode block
+    epistemic_tag = payload.get("epistemic_tag")
+    tag_valid_str = isinstance(epistemic_tag, str) and len(epistemic_tag.strip()) > 0
+    tag_has_whitespace_tamper = isinstance(epistemic_tag, str) and (epistemic_tag != epistemic_tag.strip())
+    tag_upper = epistemic_tag.strip().upper() if isinstance(epistemic_tag, str) else ""
+    is_multigpu_claim = ("MULTI" in tag_upper and "GPU" in tag_upper) or ("MULTIGPU" in tag_upper)
+    is_live_claim = (
+        require_live_gpu_anchors
+        or ("LIVE" in tag_upper)
+        or ("ON_SILICON" in tag_upper)
+        or ("SILICON" in tag_upper and "OFFLINE" not in tag_upper)
+        or ("A100" in tag_upper)
+        or ("H100" in tag_upper)
+        or is_multigpu_claim
+    )
+    has_tree_sha = _is_sha256_hex(rec_tree_sha)
+    kernel_sha_match = (expected_kernel_sha is None) or (
+        _is_sha256_hex(expected_kernel_sha)
+        and has_tree_sha
+        and hmac.compare_digest(str(rec_tree_sha).lower(), expected_kernel_sha.lower())
+    )
+    rec_ssha = payload.get("script_sha256")
+    script_sha_match = (expected_script_sha is None) or (
+        _is_sha256_hex(expected_script_sha)
+        and _is_sha256_hex(rec_ssha)
+        and hmac.compare_digest(str(rec_ssha).lower(), expected_script_sha.lower())
+    )
+    hw = payload.get("hardware") if isinstance(payload.get("hardware"), dict) else None
+    if is_live_claim:
+        has_gpu_name = hw is not None and _is_valid_live_anchor_str(hw.get("gpu_name"))
+        has_cuda = hw is not None and _is_valid_version_anchor_str(hw.get("cuda"))
+        has_torch = hw is not None and _is_valid_version_anchor_str(hw.get("torch"))
+        has_py = hw is not None and _is_valid_version_anchor_str(hw.get("python"))
+        cc = hw.get("compute_capability") if hw is not None else None
+        vram = hw.get("vram_gb") if hw is not None else None
+        has_hw_spec = (
+            isinstance(cc, list)
+            and len(cc) == 2
+            and all(_is_real_int(c) and c >= 0 for c in cc)
+            and cc[0] >= 1
+            and _is_real_finite_number(vram)
+            and float(vram) > 0.0
+        )
+        has_multigpu = (not is_multigpu_claim) or (
+            hw is not None and _is_real_int(hw.get("gpu_count")) and int(hw["gpu_count"]) >= 2
+        )
+        hw_ok = has_gpu_name and has_cuda and has_torch and (has_py or has_hw_spec) and has_multigpu
+    else:
+        hw_ok = hw is not None and (
+            _is_valid_live_anchor_str(hw.get("python"))
+            or _is_valid_version_anchor_str(hw.get("torch"))
+            or _is_valid_live_anchor_str(hw.get("gpu_name"))
+        )
+
+    candidate_modes = (
+        payload.get("signing_mode"),
+        payload.get("signing_key_mode"),
+        envelope.get("signing_mode"),
+        envelope.get("signing_key_mode"),
+    )
+    dev_mode_blocked = (
+        any(isinstance(m, str) and "DEV" in m.strip().upper() for m in candidate_modes)
+        and not allow_dev_signing_mode
+    )
+    neg02_ok = (
+        tag_valid_str
+        and not tag_has_whitespace_tamper
+        and has_tree_sha
+        and kernel_sha_match
+        and script_sha_match
+        and hw_ok
+        and not dev_mode_blocked
+    )
+    checks["NEG_02_environment_and_kernel_anchors"] = neg02_ok
+    if not neg02_ok:
+        if dev_mode_blocked and "NEG_02_DEV_SIGNING_KEY_MODE_FORBIDDEN" not in reasons:
+            reasons.append("NEG_02_DEV_SIGNING_KEY_MODE_FORBIDDEN")
+        if not (tag_valid_str and not tag_has_whitespace_tamper and has_tree_sha and kernel_sha_match and script_sha_match and hw_ok):
+            reasons.append("NEG_02_MISSING_HARDWARE_OR_KERNEL_ANCHOR")
+        if not kernel_sha_match:
+            reasons.append("NEG_02_KERNEL_SOURCE_SHA_MISMATCH")
+        if not script_sha_match:
+            reasons.append("NEG_02_SCRIPT_SHA_MISMATCH")
+
+    # NEG_03 / NEG_07 / NEG_08: Strict stages + all_stages_passed + manifest stage_keys/expected_stages/stages
+    expected_stages: Optional[List[str]] = None
+    if isinstance(manifest_obj, dict):
+        stage_list_keys = [k for k in ("stage_keys", "expected_stages", "stages") if k in manifest_obj]
+        if stage_list_keys:
+            parsed_lists: List[List[str]] = []
+            valid_manifest_lists = True
+            for slk in stage_list_keys:
+                raw_sl = manifest_obj.get(slk)
+                if (
+                    isinstance(raw_sl, list)
+                    and len(raw_sl) > 0
+                    and all(isinstance(s, str) and bool(s.strip()) for s in raw_sl)
+                ):
+                    parsed_lists.append(list(raw_sl))
+                else:
+                    valid_manifest_lists = False
+                    break
+            if valid_manifest_lists and parsed_lists and all(pl == parsed_lists[0] for pl in parsed_lists):
+                expected_stages = parsed_lists[0]
+            else:
+                expected_stages = []
+        elif require_complete_stages or require_kill_bars_passed:
+            expected_stages = []
+    elif require_complete_stages or require_kill_bars_passed:
+        expected_stages = []
+
+    raw_stages = payload.get("stages")
+    executed_stage_keys: List[str] = []
+    skipped_stages: List[str] = []
+    failed_kill_bar_stages: List[str] = []
+    if isinstance(raw_stages, dict) and len(raw_stages) > 0:
+        for sk, sv in sorted(raw_stages.items()):
+            if not isinstance(sk, str) or not sk.strip() or not isinstance(sv, dict):
+                failed_kill_bar_stages.append(str(sk))
+                continue
+            raw_st = sv.get("status")
+            if not isinstance(raw_st, str):
+                executed_stage_keys.append(sk)
+                failed_kill_bar_stages.append(sk)
+                continue
+            st_u = raw_st.strip().upper()
+            if st_u in ("SKIPPED", "NOT_RUN", "UNRUN", "PENDING", "ABSTAIN", "UNMEASURED_ABSTAIN") or raw_st == ABSTAIN_TOKEN:
+                skipped_stages.append(sk)
+                continue
+            executed_stage_keys.append(sk)
+            if raw_st != "PASS":
+                failed_kill_bar_stages.append(sk)
+    else:
+        failed_kill_bar_stages.append("stages")
+
+    all_stages_passed = payload.get("all_stages_passed")
+    if all_stages_passed is not True:
+        failed_kill_bar_stages.append("all_stages_passed")
+
+    present_stage_names = {k.strip().lower() for k in executed_stage_keys}
+    missing_manifest_stages: List[str] = []
+    empty_expected_stages = expected_stages is not None and len(expected_stages) == 0
+    if expected_stages is not None:
+        for s in expected_stages:
+            if s.strip().lower() not in present_stage_names:
+                missing_manifest_stages.append(s)
+
+    has_required_stages = (len(executed_stage_keys) > 0) and (not empty_expected_stages)
+    all_manifest_stages_complete = (
+        has_required_stages and len(skipped_stages) == 0 and len(missing_manifest_stages) == 0
+    )
+    all_executed_kill_bars_passed = has_required_stages and len(failed_kill_bar_stages) == 0
+    sci = {
+        "executed_stage_keys": executed_stage_keys,
+        "skipped_stages": skipped_stages,
+        "missing_manifest_stages": missing_manifest_stages,
+        "unbacked_declared_stages": [],
+        "failed_kill_bar_stages": failed_kill_bar_stages,
+        "all_manifest_stages_complete": all_manifest_stages_complete,
+        "all_executed_kill_bars_passed": all_executed_kill_bars_passed,
+        "sr47_tests_present": [],
+    }
+
+    neg03_ok = (
+        (all_stages_passed is True)
+        and all_manifest_stages_complete
+        and all_executed_kill_bars_passed
+    )
+    checks["NEG_03_positive_controls_failed"] = neg03_ok
+    if not neg03_ok:
+        reasons.append("NEG_03_POSITIVE_CONTROL_DID_NOT_FAIL")
+    checks["NEG_04_hot_cold_byte_hash_exact"] = True
+    checks["NEG_05_nvml_energy_anchor_integrity"] = True
+
+    if require_complete_stages:
+        checks["NEG_07_manifest_stages_complete"] = all_manifest_stages_complete
+        if not all_manifest_stages_complete:
+            reasons.append("NEG_07_INCOMPLETE_OR_SKIPPED_STAGES")
+    if require_kill_bars_passed:
+        neg08_ok = all_executed_kill_bars_passed and all_manifest_stages_complete
+        checks["NEG_08_all_kill_bars_passed"] = neg08_ok
+        if not neg08_ok:
+            reasons.append("NEG_08_KILL_BAR_FAILED")
+
+    # NEG_06: Canonical payload digest + pinned RFC 8032 Ed25519 signature over canonical_json_bytes(payload)
+    computed_payload_sha: Optional[str] = None
+    payload_bytes: Optional[bytes] = None
+    canonical_ok = True
+    try:
+        payload_bytes = canonical_json_bytes(payload)
+        computed_payload_sha = sha256_bytes(payload_bytes)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        canonical_ok = False
+
+    claimed_payload_sha = envelope.get("canonical_payload_sha256")
+    digest_ok = (
+        canonical_ok
+        and computed_payload_sha is not None
+        and _is_sha256_hex(claimed_payload_sha)
+        and hmac.compare_digest(str(claimed_payload_sha).lower(), computed_payload_sha.lower())
+    )
+
+    ed25519_verified = False
+    ed25519_failed = False
+    sig_ok = True
+
+    emb_pk = envelope.get("ed25519_public_key_hex")
+    sig_hex = envelope.get("ed25519_signature_hex")
+    valid_emb_pk = _is_sha256_hex(emb_pk) and ed25519_is_valid_public_key(bytes.fromhex(str(emb_pk)))
+    valid_sig_hex = _is_hex_len(sig_hex, 128)
+
+    if not valid_emb_pk or not valid_sig_hex or payload_bytes is None:
+        sig_ok = False
+        ed25519_failed = True
+    else:
+        pk_norm = str(emb_pk).lower()
+        pinned_keys: List[str] = []
+        if expected_public_key_hex is not None:
+            if not _is_sha256_hex(expected_public_key_hex) or not ed25519_is_valid_public_key(
+                bytes.fromhex(expected_public_key_hex)
+            ):
+                sig_ok = False
+                ed25519_failed = True
+            else:
+                pinned_keys.append(expected_public_key_hex.lower())
+        if root_credential is not None:
+            pinned_keys.append(root_credential.ed25519_public_key_hex().lower())
+
+        if pinned_keys:
+            if not all(hmac.compare_digest(pk_norm, pk_exp) for pk_exp in pinned_keys):
+                sig_ok = False
+                ed25519_failed = True
+            elif ed25519_verify(bytes.fromhex(pk_norm), payload_bytes, bytes.fromhex(str(sig_hex))):
+                ed25519_verified = True
+            else:
+                sig_ok = False
+                ed25519_failed = True
+        else:
+            if require_signature:
+                sig_ok = False
+            else:
+                if not ed25519_verify(bytes.fromhex(pk_norm), payload_bytes, bytes.fromhex(str(sig_hex))):
+                    sig_ok = False
+                    ed25519_failed = True
+
+    signature_verified = sig_ok and ed25519_verified
+    checks["NEG_06_envelope_digest_and_signature"] = (
+        canonical_ok and digest_ok and sig_ok and (signature_verified or not require_signature)
+    )
+    if not canonical_ok:
+        reasons.append("NEG_06_NON_CANONICAL_PAYLOAD")
+    elif not digest_ok:
+        reasons.append("NEG_06_PAYLOAD_DIGEST_MISMATCH")
+    if not sig_ok or (require_signature and not signature_verified):
+        if ed25519_failed:
+            if "NEG_06_INVALID_ED25519_SIGNATURE" not in reasons:
+                reasons.append("NEG_06_INVALID_ED25519_SIGNATURE")
+        elif "NEG_06_SIGNATURE_UNVERIFIED" not in reasons:
+            reasons.append("NEG_06_SIGNATURE_UNVERIFIED")
+
+    out: Dict[str, Any] = {
+        "verdict": "ACCEPT" if not reasons else "REJECT_ABSTAIN",
+        "reason_codes": reasons,
+        "checks": checks,
+        "computed_payload_sha256": computed_payload_sha,
+        "resolved_expected_manifest_sha256": resolved_manifest_sha or None,
+        "hmac_verified": False,
+        "ed25519_verified": ed25519_verified,
+        "signature_verified": signature_verified,
+        "scientific_summary": sci,
+        "receipt_schema": bench_schema,
+    }
+    if manifest_load_error is not None:
+        out["manifest_load_error"] = manifest_load_error
+    return out
+
+
 def audit_signed_receipt_envelope(
     envelope: Any,
     expected_manifest_sha: Optional[str] = None,
     *,
     manifest_path: Optional[Path | str] = None,
     root_credential: Optional[RootCredential] = None,
+    expected_public_key_hex: Optional[str] = None,
     require_live_gpu_anchors: bool = False,
     expected_kernel_sha: Optional[str] = None,
     expected_script_sha: Optional[str] = None,
@@ -2972,21 +5019,19 @@ def audit_signed_receipt_envelope(
     require_kill_bars_passed: bool = False,
     allow_embedded_manifest: bool = False,
     require_signature: bool = True,
+    allow_dev_signing_mode: bool = False,
 ) -> Dict[str, Any]:
-    """Fail-closed auditor for signed SR-47 receipt envelopes (`NEG_01..NEG_08`).
-
-    Closes the self-referential manifest comparison hole: NEVER trusts untrusted embedded
-    `frozen_manifest` or self-reported `payload["manifest_sha256"]` by default! Requires:
-      - `expected_manifest_sha` (valid 64-char hex), OR
-      - `manifest_path` pointing to an independently stored preregistered frozen manifest JSON file.
-    (Only when caller explicitly opts in with `allow_embedded_manifest=True` will an embedded
-    `frozen_manifest` dict be hashed as the manifest anchor.)
-    Also enforces `NEG_06`: `canonical_payload_sha256` MUST equal `sha256(canonical_json(payload))`,
-    non-finite JSON payloads (`NaN`/`Inf`) fail closed cleanly, and when `root_credential` is provided
-    (or `require_signature=True`), `hmac_signature` MUST pass constant-time verification.
-    Optionally enforces `NEG_02` exact `expected_kernel_sha` / `expected_script_sha`,
-    `NEG_07` complete manifest stage execution, and `NEG_08` all kill bars passed.
-    """
+    """Fail-closed auditor for signed SR-47 receipt envelopes (`NEG_01..NEG_08`, HMAC + offline Ed25519)."""
+    empty_sci = {
+        "executed_stage_keys": [],
+        "skipped_stages": [],
+        "missing_manifest_stages": [],
+        "unbacked_declared_stages": [],
+        "failed_kill_bar_stages": [],
+        "all_manifest_stages_complete": False,
+        "all_executed_kill_bars_passed": False,
+        "sr47_tests_present": [],
+    }
     if not isinstance(envelope, dict):
         return {
             "verdict": "REJECT_ABSTAIN",
@@ -3002,15 +5047,32 @@ def audit_signed_receipt_envelope(
             "computed_payload_sha256": None,
             "resolved_expected_manifest_sha256": None,
             "hmac_verified": False,
-            "scientific_summary": {
-                "executed_stage_keys": [],
-                "skipped_stages": [],
-                "missing_manifest_stages": [],
-                "failed_kill_bar_stages": [],
-                "all_manifest_stages_complete": False,
-                "all_executed_kill_bars_passed": False,
-                "sr47_tests_present": [],
+            "ed25519_verified": False,
+            "signature_verified": False,
+            "scientific_summary": empty_sci,
+        }
+
+    # Sanitize FULL outer envelope (blocks outer NaN/Infinity and non-str keys, `VF-0484`)
+    try:
+        sanitize_for_json(envelope)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return {
+            "verdict": "REJECT_ABSTAIN",
+            "reason_codes": ["NEG_00_NON_CANONICAL_OR_NONFINITE_ENVELOPE"],
+            "checks": {
+                "NEG_01_manifest_sha_integrity": False,
+                "NEG_02_environment_and_kernel_anchors": False,
+                "NEG_03_positive_controls_failed": False,
+                "NEG_04_hot_cold_byte_hash_exact": False,
+                "NEG_05_nvml_energy_anchor_integrity": False,
+                "NEG_06_envelope_digest_and_signature": False,
             },
+            "computed_payload_sha256": None,
+            "resolved_expected_manifest_sha256": None,
+            "hmac_verified": False,
+            "ed25519_verified": False,
+            "signature_verified": False,
+            "scientific_summary": empty_sci,
         }
 
     if "payload" not in envelope or not isinstance(envelope["payload"], dict):
@@ -3028,43 +5090,93 @@ def audit_signed_receipt_envelope(
             "computed_payload_sha256": None,
             "resolved_expected_manifest_sha256": None,
             "hmac_verified": False,
-            "scientific_summary": {
-                "executed_stage_keys": [],
-                "skipped_stages": [],
-                "missing_manifest_stages": [],
-                "failed_kill_bar_stages": [],
-                "all_manifest_stages_complete": False,
-                "all_executed_kill_bars_passed": False,
-                "sr47_tests_present": [],
-            },
+            "ed25519_verified": False,
+            "signature_verified": False,
+            "scientific_summary": empty_sci,
         }
     payload = envelope["payload"]
 
     resolved_manifest_sha = expected_manifest_sha or ""
     manifest_obj: Optional[Dict[str, Any]] = None
     manifest_load_error: Optional[str] = None
+    manifest_mismatch_error: bool = False
     if manifest_path is not None:
         try:
-            loaded_man = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+            loaded_man = loads_strict_json(Path(manifest_path).read_bytes())
             if not isinstance(loaded_man, dict):
                 manifest_load_error = "Manifest JSON root must be an object."
             else:
-                manifest_obj = loaded_man
-                if not resolved_manifest_sha:
-                    resolved_manifest_sha = sha256_bytes(canonical_json_bytes(manifest_obj))
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError) as exc:
+                file_sha = sha256_bytes(canonical_json_bytes(loaded_man))
+                if resolved_manifest_sha:
+                    if not (_is_sha256_hex(resolved_manifest_sha) and hmac.compare_digest(file_sha, resolved_manifest_sha)):
+                        manifest_mismatch_error = True
+                    else:
+                        manifest_obj = loaded_man
+                else:
+                    manifest_obj = loaded_man
+                    resolved_manifest_sha = file_sha
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, TypeError, RecursionError, OverflowError) as exc:
             manifest_load_error = f"{type(exc).__name__}: {exc}"
-    elif isinstance(envelope.get("frozen_manifest"), dict):
-        manifest_obj = envelope["frozen_manifest"]
-        if not resolved_manifest_sha and allow_embedded_manifest:
+
+    # Always validate & cross-check outer `frozen_manifest` whenever present (`VF-0330`, `VF-0484`)!
+    if "frozen_manifest" in envelope and envelope["frozen_manifest"] is not None:
+        emb = envelope["frozen_manifest"]
+        if not isinstance(emb, dict):
+            manifest_load_error = manifest_load_error or "Envelope frozen_manifest must be a JSON object."
+            manifest_mismatch_error = True
+        else:
             try:
-                resolved_manifest_sha = sha256_bytes(canonical_json_bytes(manifest_obj))
-            except (ValueError, TypeError, RecursionError) as exc:
-                manifest_load_error = f"{type(exc).__name__}: {exc}"
+                emb_sha = sha256_bytes(canonical_json_bytes(emb))
+            except (ValueError, TypeError, RecursionError, OverflowError) as exc:
+                manifest_load_error = manifest_load_error or f"{type(exc).__name__}: {exc}"
+                emb_sha = ""
+            if emb_sha:
+                if resolved_manifest_sha:
+                    if _is_sha256_hex(resolved_manifest_sha) and hmac.compare_digest(emb_sha, resolved_manifest_sha):
+                        if manifest_obj is None:
+                            manifest_obj = emb
+                    else:
+                        manifest_mismatch_error = True
+                elif allow_embedded_manifest:
+                    manifest_obj = emb
+                    resolved_manifest_sha = emb_sha
+
+    bench_schema = _get_benchmark_envelope_schema(envelope)
+    if bench_schema is not None:
+        return _audit_benchmark_signed_envelope(
+            envelope,
+            payload,
+            bench_schema,
+            resolved_manifest_sha=resolved_manifest_sha,
+            manifest_obj=manifest_obj,
+            manifest_load_error=manifest_load_error,
+            manifest_mismatch_error=manifest_mismatch_error,
+            root_credential=root_credential,
+            expected_public_key_hex=expected_public_key_hex,
+            require_live_gpu_anchors=require_live_gpu_anchors,
+            expected_kernel_sha=expected_kernel_sha,
+            expected_script_sha=expected_script_sha,
+            require_complete_stages=require_complete_stages,
+            require_kill_bars_passed=require_kill_bars_passed,
+            require_signature=require_signature,
+            allow_dev_signing_mode=allow_dev_signing_mode,
+        )
 
     expected_stages: Optional[Sequence[str]] = None
-    if isinstance(manifest_obj, dict) and isinstance(manifest_obj.get("stages"), list):
-        expected_stages = [str(s) for s in manifest_obj["stages"]]
+    if isinstance(manifest_obj, dict) and "stages" in manifest_obj:
+        raw_manifest_stages = manifest_obj.get("stages")
+        if (
+            isinstance(raw_manifest_stages, list)
+            and len(raw_manifest_stages) > 0
+            and all(isinstance(s, str) and bool(s.strip()) for s in raw_manifest_stages)
+        ):
+            expected_stages = list(raw_manifest_stages)
+        else:
+            # Malformed/empty/non-list manifest['stages'] fails closed (`B06-F05`)!
+            expected_stages = []
+    elif require_complete_stages or require_kill_bars_passed:
+        # Missing manifest or manifest without valid non-empty 'stages' list cannot bypass NEG_07 / NEG_08 (`VF-0330`, `B06-F05`)!
+        expected_stages = []
 
     base = audit_silicon_receipt(
         payload,
@@ -3080,12 +5192,34 @@ def audit_signed_receipt_envelope(
     checks = dict(base["checks"])
     if manifest_load_error is not None and "NEG_01_MANIFEST_LOAD_ERROR" not in reasons:
         reasons.append("NEG_01_MANIFEST_LOAD_ERROR")
+        checks["NEG_01_manifest_sha_integrity"] = False
+    if manifest_mismatch_error:
+        if "NEG_01_MANIFEST_SHA_MISMATCH" not in reasons:
+            reasons.append("NEG_01_MANIFEST_SHA_MISMATCH")
+        checks["NEG_01_manifest_sha_integrity"] = False
+
+    # Block any DEV signing mode (inside payload.environment_anchors OR outer envelope) unless explicitly opted in (`VF-0331`, `W01-A06-F02`)
+    payload_env = payload.get("environment_anchors") if isinstance(payload.get("environment_anchors"), dict) else {}
+    signing_key_mode = payload_env.get("signing_key_mode")
+    candidate_modes = (
+        signing_key_mode,
+        payload.get("signing_mode"),
+        envelope.get("signing_mode"),
+        envelope.get("signing_key_mode"),
+    )
+    if (
+        any(isinstance(m, str) and "DEV" in m.strip().upper() for m in candidate_modes)
+        and not allow_dev_signing_mode
+    ):
+        checks["NEG_02_environment_and_kernel_anchors"] = False
+        if "NEG_02_DEV_SIGNING_KEY_MODE_FORBIDDEN" not in reasons:
+            reasons.append("NEG_02_DEV_SIGNING_KEY_MODE_FORBIDDEN")
 
     computed_payload_sha: Optional[str] = None
     canonical_ok = True
     try:
         computed_payload_sha = sha256_bytes(canonical_json_bytes(payload))
-    except (ValueError, TypeError, RecursionError):
+    except (ValueError, TypeError, RecursionError, OverflowError):
         canonical_ok = False
 
     claimed_payload_sha = envelope.get("canonical_payload_sha256")
@@ -3097,26 +5231,130 @@ def audit_signed_receipt_envelope(
     )
 
     hmac_verified = False
+    ed25519_verified = False
+    hmac_failed = False
+    ed25519_failed = False
     sig_ok = True
+
+    raw_env_rid = envelope.get("root_id")
+    if raw_env_rid is not None and (not isinstance(raw_env_rid, str) or not raw_env_rid):
+        sig_ok = False
+        env_root_id = ""
+    else:
+        env_root_id = raw_env_rid if raw_env_rid is not None else "jubilee-root-v1"
+
+    sig_scheme = str(envelope.get("signature_scheme") or "").strip().lower()
+    skm_upper = str(signing_key_mode or "").strip().upper()
+    ed25519_required_by_envelope = (sig_scheme == "ed25519") or ("ED25519" in skm_upper)
+
     if root_credential is not None:
-        sig_ok = computed_payload_sha is not None and root_credential.verify_receipt_signature(
+        # Bind outer root_id and outer ed25519_public_key_hex whenever present (`VF-0331`)
+        if raw_env_rid is not None and raw_env_rid != root_credential.root_id:
+            sig_ok = False
+            hmac_failed = True
+        emb_pk_rc = envelope.get("ed25519_public_key_hex")
+        if emb_pk_rc is not None:
+            if not (
+                _is_sha256_hex(emb_pk_rc)
+                and hmac.compare_digest(emb_pk_rc.lower(), root_credential.ed25519_public_key_hex().lower())
+            ):
+                sig_ok = False
+                ed25519_failed = True
+        hmac_ok = computed_payload_sha is not None and root_credential.verify_receipt_signature(
             computed_payload_sha,
             envelope.get("hmac_signature"),
         )
-        hmac_verified = sig_ok
-    elif require_signature:
-        sig_ok = False
-    elif "hmac_signature" in envelope and envelope["hmac_signature"] is not None:
-        sig_ok = _is_sha256_hex(envelope["hmac_signature"])
+        hmac_verified = hmac_ok
+        if not hmac_ok:
+            hmac_failed = True
+        sig_ok = sig_ok and hmac_ok
+        has_ed_sig = "ed25519_signature" in envelope and envelope["ed25519_signature"] is not None
+        if has_ed_sig or ed25519_required_by_envelope:
+            ed_ok = (
+                has_ed_sig
+                and computed_payload_sha is not None
+                and RootCredential.verify_receipt_ed25519(
+                    computed_payload_sha,
+                    envelope.get("ed25519_signature"),
+                    root_credential.ed25519_public_key_hex(),
+                    root_id=root_credential.root_id,
+                )
+            )
+            ed25519_verified = ed_ok
+            if not ed_ok:
+                ed25519_failed = True
+            sig_ok = sig_ok and ed_ok
 
-    neg06_ok = canonical_ok and digest_ok and sig_ok and (hmac_verified or not require_signature)
-    checks["NEG_06_envelope_digest_and_signature"] = canonical_ok and digest_ok and hmac_verified
+    if expected_public_key_hex is not None:
+        if not _is_sha256_hex(expected_public_key_hex) or not ed25519_is_valid_public_key(
+            bytes.fromhex(expected_public_key_hex)
+        ):
+            sig_ok = False
+            ed25519_failed = True
+        else:
+            emb_pk = envelope.get("ed25519_public_key_hex")
+            pk_match = (emb_pk is None) or (
+                _is_sha256_hex(emb_pk) and hmac.compare_digest(emb_pk.lower(), expected_public_key_hex.lower())
+            )
+            ed_ok = (
+                pk_match
+                and bool(env_root_id)
+                and computed_payload_sha is not None
+                and RootCredential.verify_receipt_ed25519(
+                    computed_payload_sha,
+                    envelope.get("ed25519_signature"),
+                    expected_public_key_hex.lower(),
+                    root_id=env_root_id,
+                )
+            )
+            ed25519_verified = ed_ok
+            if not ed_ok:
+                ed25519_failed = True
+            sig_ok = sig_ok and ed_ok
+
+    if root_credential is None and expected_public_key_hex is None:
+        if require_signature:
+            sig_ok = False
+        else:
+            if "hmac_signature" in envelope and envelope["hmac_signature"] is not None:
+                if not _is_sha256_hex(envelope["hmac_signature"]):
+                    sig_ok = False
+                    hmac_failed = True
+            has_ed_sig = "ed25519_signature" in envelope and envelope["ed25519_signature"] is not None
+            if has_ed_sig or ed25519_required_by_envelope:
+                emb_pk = envelope.get("ed25519_public_key_hex")
+                if not has_ed_sig or not _is_hex_len(envelope.get("ed25519_signature"), 128):
+                    sig_ok = False
+                    ed25519_failed = True
+                elif emb_pk is None or not _is_sha256_hex(emb_pk) or computed_payload_sha is None:
+                    # Fail closed when Ed25519 signature/scheme is present but public key is stripped (`W01-A01-F04`)!
+                    sig_ok = False
+                    ed25519_failed = True
+                else:
+                    if not RootCredential.verify_receipt_ed25519(
+                        computed_payload_sha,
+                        envelope.get("ed25519_signature"),
+                        emb_pk.lower(),
+                        root_id=env_root_id,
+                    ):
+                        sig_ok = False
+                        ed25519_failed = True
+
+    signature_verified = sig_ok and (hmac_verified or ed25519_verified)
+    checks["NEG_06_envelope_digest_and_signature"] = (
+        canonical_ok and digest_ok and sig_ok and (signature_verified or not require_signature)
+    )
     if not canonical_ok:
         reasons.append("NEG_06_NON_CANONICAL_PAYLOAD")
     elif not digest_ok:
         reasons.append("NEG_06_PAYLOAD_DIGEST_MISMATCH")
-    if not sig_ok:
-        reasons.append("NEG_06_SIGNATURE_UNVERIFIED" if root_credential is None else "NEG_06_INVALID_HMAC_SIGNATURE")
+    if not sig_ok or (require_signature and not signature_verified):
+        if ed25519_failed:
+            reasons.append("NEG_06_INVALID_ED25519_SIGNATURE")
+        if hmac_failed:
+            reasons.append("NEG_06_INVALID_HMAC_SIGNATURE")
+        if not ed25519_failed and not hmac_failed:
+            reasons.append("NEG_06_SIGNATURE_UNVERIFIED")
 
     out: Dict[str, Any] = {
         "verdict": "ACCEPT" if not reasons else "REJECT_ABSTAIN",
@@ -3125,6 +5363,8 @@ def audit_signed_receipt_envelope(
         "computed_payload_sha256": computed_payload_sha,
         "resolved_expected_manifest_sha256": resolved_manifest_sha or None,
         "hmac_verified": hmac_verified,
+        "ed25519_verified": ed25519_verified,
+        "signature_verified": signature_verified,
         "scientific_summary": base["scientific_summary"],
     }
     if manifest_load_error is not None:
@@ -3384,6 +5624,51 @@ def run_sr47_extended_neg_suite(
             "failed_closed": r_sig["verdict"] == "REJECT_ABSTAIN" and "NEG_06_INVALID_HMAC_SIGNATURE" in r_sig["reason_codes"],
         }
 
+        # NEG_06c: forged Ed25519 signature (offline public-key audit)
+        env_ed = copy.deepcopy(signed_envelope)
+        env_ed["ed25519_signature"] = "0" * 128
+        r_ed = audit_signed_receipt_envelope(
+            env_ed,
+            expected_manifest_sha=manifest_sha,
+            expected_public_key_hex=root_credential.ed25519_public_key_hex(),
+        )
+        cases["NEG_06c_forged_ed25519_signature"] = {
+            "observed_verdict": r_ed["verdict"],
+            "observed_reasons": r_ed["reason_codes"],
+            "failed_closed": r_ed["verdict"] == "REJECT_ABSTAIN" and "NEG_06_INVALID_ED25519_SIGNATURE" in r_ed["reason_codes"],
+        }
+
+    # NEG_07: skipped/abstain/missing stage fails closed under require_complete_stages
+    p_skip = copy.deepcopy(payload)
+    p_skip["stage1_probe"] = {"status": "ABSTAIN", "all_kill_bars_passed": False}
+    r_skip = audit_silicon_receipt(
+        p_skip,
+        manifest_sha,
+        expected_stages=["probe"],
+        require_complete_stages=True,
+    )
+    cases["NEG_07_skipped_or_abstain_stage_rejected"] = {
+        "observed_verdict": r_skip["verdict"],
+        "observed_reasons": r_skip["reason_codes"],
+        "failed_closed": r_skip["verdict"] == "REJECT_ABSTAIN" and "NEG_07_INCOMPLETE_OR_SKIPPED_STAGES" in r_skip["reason_codes"],
+    }
+
+    # NEG_08: failed kill bar fails closed under require_kill_bars_passed
+    p_kb = copy.deepcopy(payload)
+    p_kb["stage1_probe"] = {"status": "PASS", "all_kill_bars_passed": False}
+    r_kb = audit_silicon_receipt(
+        p_kb,
+        manifest_sha,
+        expected_stages=["probe"],
+        require_complete_stages=True,
+        require_kill_bars_passed=True,
+    )
+    cases["NEG_08_failed_kill_bar_rejected"] = {
+        "observed_verdict": r_kb["verdict"],
+        "observed_reasons": r_kb["reason_codes"],
+        "failed_closed": r_kb["verdict"] == "REJECT_ABSTAIN" and "NEG_08_KILL_BAR_FAILED" in r_kb["reason_codes"],
+    }
+
     total = len(cases)
     passed = sum(1 for v in cases.values() if v["failed_closed"])
     return {
@@ -3555,23 +5840,27 @@ def limbs5_to_fp32_rne_np(limbs: np.ndarray, *, neg_zero_mask: Optional[np.ndarr
     return u32.view(np.float32)
 
 
-def mw_e4_reduce_5lazy_np(leaves: Sequence[np.ndarray]) -> np.ndarray:
+def mw_e4_reduce_5lazy_np(leaves: Union[np.ndarray, Sequence[np.ndarray]]) -> np.ndarray:
     """Bit-exact order-invariant FP32 reduction across `<= 127` leaves using 5 lazy `int64` limbs.
 
     Fail-closed against `mod 2^64` wraparound: rejects `len(leaves) > MW_E4_MAX_SAFE_LEAVES` (`127`)
     and non-finite inputs (`NaN` / `Inf`). Bit-identical to 320-bit Kulisch (`tbik_reduce_kulisch_np`)
     and fully compliant with IEEE-754-2019 §6.3 signed-zero semantics.
     """
-    if not leaves:
-        raise ValueError("mw_e4_reduce_5lazy_np requires at least one leaf tensor.")
-    if len(leaves) > MW_E4_MAX_SAFE_LEAVES:
-        raise ValueError(
-            f"Wrap-safety guard: {len(leaves)} leaves exceeds MW_E4_MAX_SAFE_LEAVES={MW_E4_MAX_SAFE_LEAVES}."
-        )
+    if isinstance(leaves, np.ndarray):
+        if leaves.ndim < 1:
+            raise ValueError("mw_e4_reduce_5lazy_np requires at least 1D ndarray of leaves on axis 0.")
+        it: Iterator[Any] = (leaves[i] for i in range(leaves.shape[0]))
+    else:
+        it = iter(leaves)
     stacked_limbs: List[np.ndarray] = []
     all_neg_zero: Optional[np.ndarray] = None
     expected_shape: Optional[Tuple[int, ...]] = None
-    for lv in leaves:
+    for lv in it:
+        if len(stacked_limbs) >= MW_E4_MAX_SAFE_LEAVES:
+            raise ValueError(
+                f"Wrap-safety guard: > {MW_E4_MAX_SAFE_LEAVES} leaves exceeds MW_E4_MAX_SAFE_LEAVES={MW_E4_MAX_SAFE_LEAVES}."
+            )
         arr = _as_exact_finite_fp32_np(lv, context="mw_e4_reduce_5lazy_np")
         if expected_shape is None:
             expected_shape = arr.shape
@@ -3585,6 +5874,8 @@ def mw_e4_reduce_5lazy_np(leaves: Sequence[np.ndarray]) -> np.ndarray:
                 raise RuntimeError("mw_e4_reduce_5lazy_np internal mask initialization invariant violated.")
             all_neg_zero = all_neg_zero & (arr.view(np.uint32) == np.uint32(0x80000000))
         stacked_limbs.append(fp32_to_5lazy_limbs_np(arr))
+    if not stacked_limbs:
+        raise ValueError("mw_e4_reduce_5lazy_np requires at least one leaf tensor.")
     summed = np.sum(np.stack(stacked_limbs, axis=0), axis=0, dtype=np.int64)
     return limbs5_to_fp32_rne_np(summed, neg_zero_mask=all_neg_zero)
 
@@ -3593,10 +5884,9 @@ def fp32_to_5lazy_limbs_torch(x_f32: Any) -> Any:
     """Native PyTorch/CUDA bijection from finite FP32 tensor `(*shape)` to signed `torch.int64` `(5, *shape)`."""
     import torch  # type: ignore
 
-    if callable(getattr(x_f32, "is_complex", None)) and bool(x_f32.is_complex()):
-        raise TypeError(f"fp32_to_5lazy_limbs_torch does not accept complex inputs (got {x_f32.dtype}).")
-    orig_shape = tuple(x_f32.shape)
-    flat = x_f32.to(torch.float32).contiguous().reshape(-1)
+    x32 = _validate_torch_fp32_input(x_f32, "fp32_to_5lazy_limbs_torch", strict_host_check=True)
+    orig_shape = tuple(x32.shape)
+    flat = x32.reshape(-1)
     u = flat.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
     sign = (u >> 31) & 1
     exp = (u >> 23) & 0xFF
@@ -3627,10 +5917,19 @@ def fp32_to_5lazy_limbs_torch(x_f32: Any) -> Any:
     return out.reshape((5,) + orig_shape)
 
 
-def limbs5_to_fp32_rne_torch(limbs_t: Any, *, neg_zero_mask: Any = None) -> Any:
-    """Native PyTorch/CUDA 4-step carry propagation + exact IEEE-754 binary32 RNE rounding."""
+def limbs5_to_fp32_rne_torch(
+    limbs_t: Any,
+    *,
+    neg_zero_mask: Any = None,
+    strict_host_check: bool = True,
+) -> Any:
+    """Native PyTorch/CUDA 4-step carry propagation + exact IEEE-754 binary32 RNE rounding.
+
+    Set `strict_host_check=False` for 0-`.item()` CUDA-Graph / `torch.compile(fullgraph=True)` execution.
+    """
     import torch  # type: ignore
 
+    _validate_torch_int_limbs(limbs_t, "limbs5_to_fp32_rne_torch")
     if limbs_t.ndim < 1 or int(limbs_t.shape[0]) != 5:
         raise ValueError(f"Expected 5 lazy limbs on axis 0, got shape {tuple(limbs_t.shape)}.")
     orig_shape = tuple(limbs_t.shape[1:])
@@ -3642,15 +5941,16 @@ def limbs5_to_fp32_rne_torch(limbs_t: Any, *, neg_zero_mask: Any = None) -> Any:
         c = L[i] >> MW_E4_RADIX_BITS
         L[i] = L[i] & MW_E4_LIMB_MASK
         nxt = L[i + 1]
-        pos_c = torch.where(c > 0, c, torch.zeros_like(c))
-        neg_c = torch.where(c < 0, c, torch.zeros_like(c))
-        if bool(
-            torch.any(
-                ((c > 0) & (nxt > _INT64_MAX_PY - pos_c))
-                | ((c < 0) & (nxt < _INT64_MIN_PY - neg_c))
-            ).item()
-        ):
-            raise OverflowError(f"MW-E4 limb carry overflow at limb {i + 1} (out-of-range int64 limbs).")
+        if strict_host_check:
+            pos_c = torch.where(c > 0, c, torch.zeros_like(c))
+            neg_c = torch.where(c < 0, c, torch.zeros_like(c))
+            if bool(
+                torch.any(
+                    ((c > 0) & (nxt > _INT64_MAX_PY - pos_c))
+                    | ((c < 0) & (nxt < _INT64_MIN_PY - neg_c))
+                ).item()
+            ):
+                raise OverflowError(f"MW-E4 limb carry overflow at limb {i + 1} (out-of-range int64 limbs).")
         L[i + 1] = nxt + c
 
     neg = L[4] < 0
@@ -3758,27 +6058,32 @@ def limbs5_to_fp32_rne_torch(limbs_t: Any, *, neg_zero_mask: Any = None) -> Any:
     return s32_out.view(torch.float32).reshape(orig_shape)
 
 
-def mw_e4_reduce_5lazy_torch(leaves_t: Any) -> Any:
+def mw_e4_reduce_5lazy_torch(
+    leaves_t: Any,
+    *,
+    strict_host_check: bool = True,
+) -> Any:
     """Native PyTorch/CUDA exact reduction across `K <= 127` TP leaves (`(K, *shape)` FP32 -> `(*shape)` FP32).
 
     Sums each of the 5 limbs directly across axis 0 without materializing `(5, K, *shape)` in VRAM.
+    Pass `strict_host_check=False` for 0-`.item()` CUDA-Graph & `torch.compile(fullgraph=True)` execution!
     """
     import torch  # type: ignore
 
     if leaves_t.ndim < 1:
         raise ValueError("leaves_t must have leaf dimension on axis 0.")
-    if callable(getattr(leaves_t, "is_complex", None)) and bool(leaves_t.is_complex()):
-        raise TypeError(f"mw_e4_reduce_5lazy_torch does not accept complex inputs (got {leaves_t.dtype}).")
-    k_leaves = int(leaves_t.shape[0])
+    leaves_f32 = _validate_torch_fp32_input(
+        leaves_t, "mw_e4_reduce_5lazy_torch", strict_host_check=strict_host_check
+    )
+    k_leaves = int(leaves_f32.shape[0])
     if k_leaves < 1 or k_leaves > MW_E4_MAX_SAFE_LEAVES:
         raise ValueError(
             f"Wrap-safety guard: k_leaves={k_leaves} must be in [1, {MW_E4_MAX_SAFE_LEAVES}]."
         )
 
-    orig_shape = tuple(leaves_t.shape[1:])
-    # Cast to FP32 BEFORE checking finiteness so float64(>FLT_MAX) overflows fail closed!
-    flat = leaves_t.to(torch.float32).contiguous().reshape(k_leaves, -1)
-    if not bool(torch.isfinite(flat).all().item()):
+    orig_shape = tuple(leaves_f32.shape[1:])
+    flat = leaves_f32.reshape(k_leaves, -1)
+    if strict_host_check and not bool(torch.isfinite(flat).all().item()):
         raise ValueError("mw_e4_reduce_5lazy_torch requires finite FP32 leaf entries.")
     n_elems = int(flat.shape[1])
     dev = flat.device
@@ -3787,7 +6092,7 @@ def mw_e4_reduce_5lazy_torch(leaves_t: Any) -> Any:
     sign = (u >> 31) & 1
     exp = (u >> 23) & 0xFF
     frac = u & 0x7FFFFF
-    if bool(torch.any(exp == 255).item()):
+    if strict_host_check and bool(torch.any(exp == 255).item()):
         raise ValueError("mw_e4_reduce_5lazy_torch requires finite FP32 leaf entries.")
     is_zero = (exp == 0) & (frac == 0)
     is_sub = (exp == 0) & (frac != 0)
@@ -3812,32 +6117,438 @@ def mw_e4_reduce_5lazy_torch(leaves_t: Any) -> Any:
         if idx > 0:
             contrib = contrib + torch.where(k_idx == (idx - 1), hi, torch.zeros_like(hi))
         summed[idx] = contrib.sum(dim=0, dtype=torch.int64)
-    return limbs5_to_fp32_rne_torch(summed, neg_zero_mask=all_neg_zero).reshape(orig_shape)
+    return limbs5_to_fp32_rne_torch(
+        summed,
+        neg_zero_mask=all_neg_zero,
+        strict_host_check=strict_host_check,
+    ).reshape(orig_shape)
 
 
-def mw_e4_reduce_5lazy_dist(local_tensor: Any, *, group: Any = None) -> Any:
-    """Native multi-GPU NCCL `int64 SUM` exact all-reduce across `<= 127` TP ranks (zero custom ops!)."""
+# =============================================================================
+# Pillar 7 Layout B: True 40-Byte (5 x int64) Plain-SUM Exact Reduction + Certified FP64 Tier
+# (`SevenPillars.md §7.1-§7.3`, `Seven.low_guard`, `Seven.other_guard`, `Seven.packed_count`)
+# =============================================================================
+
+MW_E4_LAYOUT_B_WIDTHS: Tuple[int, int, int, int, int] = (50, 57, 57, 57, 57)
+MW_E4_LAYOUT_B_STARTS: Tuple[int, int, int, int, int] = (0, 50, 107, 164, 221)
+MW_E4_FP32_CERT_RANGE_MAX: float = float(1 << 22)   # Largest universal power-of-2 FP32 range at n <= 127
+MW_E4_BF16_CERT_RANGE_MAX: float = float(1 << 28)   # Certified safe BF16/FP16 range at n <= 127
+
+
+def fp32_to_layout_b_5words_np(x_f32: np.ndarray) -> np.ndarray:
+    """Pack finite FP32 array `(*shape)` into TRUE 40-byte Layout B `(5, *shape)` signed `int64` words.
+
+    Uses balanced mixed-radix widths `(50, 57, 57, 57, 57)` with `limb0 = 128 * d_0 + 1[word != -0.0]`
+    so plain `int64 SUM` / `NCCL int64 SUM` across up to `K <= 127` leaves requires ZERO 6th word
+    (`40 B/elem` exact wire cost, eliminating the 48 B/elem +20% overhead!).
+    """
+    arr = _as_exact_finite_fp32_np(x_f32, context="fp32_to_layout_b_5words_np")
+    u = arr.view(np.uint32).astype(np.int64)
+    sign = (u >> 31) & 1
+    exp = (u >> 23) & 0xFF
+    frac = u & 0x7FFFFF
+    is_zero = (exp == 0) & (frac == 0)
+    is_sub = (exp == 0) & (frac != 0)
+    mant = np.where(is_sub, frac, np.where(is_zero, 0, frac | (1 << 23)))
+    p = np.where(is_sub, 0, np.where(is_zero, 0, exp - 1))  # [0, 253]
+    sgn = np.where(sign == 1, np.int64(-1), np.int64(1))
+
+    # Map bit offset p into mixed-radix bins [0..49], [50..106], [107..163], [164..220], [221..277]
+    d = np.zeros((5,) + arr.shape, dtype=np.int64)
+    m_u = mant.astype(np.uint64)
+    for idx in range(5):
+        st = MW_E4_LAYOUT_B_STARTS[idx]
+        w_i = MW_E4_LAYOUT_B_WIDTHS[idx]
+        mask_u = np.uint64((1 << w_i) - 1)
+        in_bin = (p >= st) & (p < st + w_i)
+        r = np.where(in_bin, p - st, 0).astype(np.uint64)
+        lo_mag = ((m_u << r) & mask_u).astype(np.int64)
+        d[idx] += np.where(in_bin, lo_mag * sgn, np.int64(0))
+        if idx > 0:
+            prev_st = MW_E4_LAYOUT_B_STARTS[idx - 1]
+            prev_w = MW_E4_LAYOUT_B_WIDTHS[idx - 1]
+            in_prev = (p >= prev_st) & (p < prev_st + prev_w)
+            r_prev = np.where(in_prev, p - prev_st, 0).astype(np.uint64)
+            ov_shift = np.where(r_prev + np.uint64(24) > np.uint64(prev_w), np.uint64(prev_w) - r_prev, np.uint64(63))
+            hi_mag = np.where(
+                in_prev & (r_prev + np.uint64(24) > np.uint64(prev_w)),
+                (m_u >> ov_shift).astype(np.int64),
+                np.int64(0),
+            )
+            d[idx] += hi_mag * sgn
+
+    # Balanced-digit normalization: d_i in [-2^(w_i-1), 2^(w_i-1) - 1]
+    for idx in range(4):
+        w_i = MW_E4_LAYOUT_B_WIDTHS[idx]
+        half = np.int64(1 << (w_i - 1))
+        mask_i = np.int64((1 << w_i) - 1)
+        u_i = d[idx] + half
+        carry = u_i >> np.int64(w_i)
+        d[idx] = (u_i & mask_i) - half
+        d[idx + 1] = d[idx + 1] + carry
+
+    not_neg_zero = (u != np.int64(0x80000000)).astype(np.int64)
+    d[0] = (d[0] << np.int64(7)) + not_neg_zero
+    return d
+
+
+def layout_b_5words_to_fp32_rne_np(packed: np.ndarray) -> np.ndarray:
+    """Decode summed 40-byte Layout B `(5, *shape)` `int64` words into exact IEEE-754 binary32 RNE."""
+    L = _validate_int64_limbs_np(packed, context="layout_b_5words_to_fp32_rne_np")
+    if L.ndim < 1 or L.shape[0] != 5:
+        raise ValueError(f"Expected 5 Layout-B limbs on axis 0, got shape {L.shape}.")
+    count_non_nz = L[0] & np.int64(127)
+    all_neg_zero = count_non_nz == 0
+    L[0] = L[0] >> np.int64(7)
+
+    # Mixed-radix Euclidean carry normalization -> unsigned limbs 0..3 + signed limb 4 (overflow-checked `B04-F09`)
+    for idx in range(4):
+        w_i = MW_E4_LAYOUT_B_WIDTHS[idx]
+        mask_i = np.int64((1 << w_i) - 1)
+        carry = L[idx] >> np.int64(w_i)
+        L[idx] = L[idx] & mask_i
+        nxt = L[idx + 1]
+        pos_c = np.where(carry > 0, carry, np.int64(0))
+        neg_c = np.where(carry < 0, carry, np.int64(0))
+        if bool(
+            np.any(
+                ((carry > 0) & (nxt > _INT64_MAX_NP - pos_c))
+                | ((carry < 0) & (nxt < _INT64_MIN_NP - neg_c))
+            )
+        ):
+            raise OverflowError(
+                f"Layout-B limb carry overflow at limb {idx + 1} (out-of-range int64 limbs)."
+            )
+        L[idx + 1] = nxt + carry
+
+    # Exact bit-repack from (50, 57, 57, 57, 57) -> uniform (56, 56, 56, 56, 56)
+    U = np.empty_like(L)
+    U[0] = L[0] | ((L[1] & np.int64(0x3F)) << np.int64(50))
+    U[1] = (L[1] >> np.int64(6)) | ((L[2] & np.int64(0x1F)) << np.int64(51))
+    U[2] = (L[2] >> np.int64(5)) | ((L[3] & np.int64(0x0F)) << np.int64(52))
+    U[3] = (L[3] >> np.int64(4)) | ((L[4] & np.int64(0x07)) << np.int64(53))
+    U[4] = L[4] >> np.int64(3)
+    return limbs5_to_fp32_rne_np(U, neg_zero_mask=all_neg_zero)
+
+
+def mw_e4_reduce_layout_b_np(leaves: Union[np.ndarray, Sequence[np.ndarray]]) -> np.ndarray:
+    """Bit-exact 40-byte Layout B plain-int64-SUM reduction across `1 <= K <= 127` FP32 leaves.
+
+    Consumes and encodes each leaf immediately before advancing the iterator (`W06-A38-R2-F01`)
+    so recycled mutable buffers cannot corrupt earlier leaves!
+    """
+    it = (leaves[i] for i in range(leaves.shape[0])) if isinstance(leaves, np.ndarray) else iter(leaves)
+    acc: Optional[np.ndarray] = None
+    count = 0
+    for idx, lv in enumerate(it):
+        count += 1
+        if count > MW_E4_MAX_SAFE_LEAVES:
+            raise ValueError(
+                f"Wrap-safety guard: > {MW_E4_MAX_SAFE_LEAVES} leaves exceeds MW_E4_MAX_SAFE_LEAVES={MW_E4_MAX_SAFE_LEAVES}."
+            )
+        p_lv = fp32_to_layout_b_5words_np(lv)
+        if acc is None:
+            acc = p_lv.copy()
+        else:
+            if p_lv.shape != acc.shape:
+                raise ValueError(
+                    f"mw_e4_reduce_layout_b_np shape mismatch at leaf {idx}: {p_lv.shape[1:]} != {acc.shape[1:]}."
+                )
+            acc = acc + p_lv
+    if acc is None or count == 0:
+        raise ValueError("mw_e4_reduce_layout_b_np requires at least one leaf tensor.")
+    return layout_b_5words_to_fp32_rne_np(acc)
+
+
+def fp32_to_layout_b_5words_torch(x_f32: Any, *, strict_host_check: bool = True) -> Any:
+    """PyTorch/CUDA Layout-B packer (`(*shape)` FP32 -> `(5, *shape)` signed `int64`, 40 B/elem).
+
+    Defaults to `strict_host_check=True` (fail-closed on NaN/Inf/lossy int64, `B04-F01`).
+    Pass `strict_host_check=False` for 0-`.item()` `torch.compile(fullgraph=True)` / CUDA Graphs!
+    """
+    import torch  # type: ignore
+
+    x32 = _validate_torch_fp32_input(
+        x_f32, "fp32_to_layout_b_5words_torch", strict_host_check=strict_host_check
+    )
+    orig_shape = tuple(x32.shape)
+    flat = x32.reshape(-1)
+    if strict_host_check and not bool(torch.isfinite(flat).all().item()):
+        raise ValueError("fp32_to_layout_b_5words_torch requires finite FP32 entries.")
+    u = flat.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
+    sign = (u >> 31) & 1
+    exp = (u >> 23) & 0xFF
+    frac = u & 0x7FFFFF
+    if strict_host_check and bool(torch.any(exp == 255).item()):
+        raise ValueError("fp32_to_layout_b_5words_torch requires finite FP32 entries.")
+
+    is_zero = (exp == 0) & (frac == 0)
+    is_sub = (exp == 0) & (frac != 0)
+    mant = torch.where(is_sub, frac, torch.where(is_zero, torch.zeros_like(frac), frac | (1 << 23)))
+    p = torch.where(is_sub, torch.zeros_like(exp), torch.where(is_zero, torch.zeros_like(exp), exp - 1))
+    sgn = torch.where(sign == 1, -torch.ones_like(sign), torch.ones_like(sign))
+
+    # Build 5 balanced mixed-radix limbs (50, 57, 57, 57, 57) using pure shift/mask ops
+    d_list: List[Any] = []
+    for idx in range(5):
+        st = MW_E4_LAYOUT_B_STARTS[idx]
+        w_i = MW_E4_LAYOUT_B_WIDTHS[idx]
+        mask_i = (1 << w_i) - 1
+        in_bin = (p >= st) & (p < st + w_i)
+        r = torch.where(in_bin, p - st, torch.zeros_like(p))
+        low_bits = (w_i - r).clamp(min=1, max=w_i)
+        low_mask = (torch.ones_like(r) << low_bits) - 1
+        lo_mag = ((mant & low_mask) << r) & mask_i
+        cur = torch.where(in_bin, lo_mag * sgn, torch.zeros_like(p))
+        if idx > 0:
+            prev_st = MW_E4_LAYOUT_B_STARTS[idx - 1]
+            prev_w = MW_E4_LAYOUT_B_WIDTHS[idx - 1]
+            in_prev = (p >= prev_st) & (p < prev_st + prev_w)
+            r_prev = torch.where(in_prev, p - prev_st, torch.zeros_like(p))
+            ov_mask = in_prev & ((r_prev + 24) > prev_w)
+            hi_shift = (prev_w - r_prev).clamp(min=1, max=prev_w - 1)
+            hi_mag = torch.where(ov_mask, mant >> hi_shift, torch.zeros_like(mant))
+            cur = cur + hi_mag * sgn
+        d_list.append(cur)
+
+    for idx in range(4):
+        w_i = MW_E4_LAYOUT_B_WIDTHS[idx]
+        half = 1 << (w_i - 1)
+        mask_i = (1 << w_i) - 1
+        u_i = d_list[idx] + half
+        carry = u_i >> w_i
+        d_list[idx] = (u_i & mask_i) - half
+        d_list[idx + 1] = d_list[idx + 1] + carry
+
+    not_neg_zero = (u != 0x80000000).to(torch.int64)
+    d_list[0] = (d_list[0] << 7) + not_neg_zero
+    return torch.stack(d_list, dim=0).reshape((5,) + orig_shape)
+
+
+def layout_b_5words_to_fp32_rne_torch(packed_t: Any, *, strict_host_check: bool = True) -> Any:
+    """PyTorch/CUDA Layout-B decoder (`(5, *shape)` `int64` -> `(*shape)` exact FP32 RNE)."""
+    import torch  # type: ignore
+
+    _validate_torch_int_limbs(packed_t, "layout_b_5words_to_fp32_rne_torch")
+    if packed_t.ndim < 1 or int(packed_t.shape[0]) != 5:
+        raise ValueError(f"Expected 5 Layout-B limbs on axis 0, got shape {tuple(packed_t.shape)}.")
+    orig_shape = tuple(packed_t.shape[1:])
+    L_in = packed_t.to(torch.int64).reshape(5, -1)
+    l0_raw = L_in[0]
+    all_neg_zero = (l0_raw & 127) == 0
+    limbs = [l0_raw >> 7, L_in[1], L_in[2], L_in[3], L_in[4]]
+
+    for idx in range(4):
+        w_i = MW_E4_LAYOUT_B_WIDTHS[idx]
+        mask_i = (1 << w_i) - 1
+        carry = limbs[idx] >> w_i
+        limbs[idx] = limbs[idx] & mask_i
+        nxt = limbs[idx + 1]
+        if strict_host_check:
+            pos_c = torch.where(carry > 0, carry, torch.zeros_like(carry))
+            neg_c = torch.where(carry < 0, carry, torch.zeros_like(carry))
+            if bool(
+                torch.any(
+                    ((carry > 0) & (nxt > _INT64_MAX_PY - pos_c))
+                    | ((carry < 0) & (nxt < _INT64_MIN_PY - neg_c))
+                ).item()
+            ):
+                raise OverflowError(
+                    f"Layout-B limb carry overflow at limb {idx + 1} (out-of-range int64 limbs)."
+                )
+        limbs[idx + 1] = nxt + carry
+
+    u0 = limbs[0] | ((limbs[1] & 0x3F) << 50)
+    u1 = (limbs[1] >> 6) | ((limbs[2] & 0x1F) << 51)
+    u2 = (limbs[2] >> 5) | ((limbs[3] & 0x0F) << 52)
+    u3 = (limbs[3] >> 4) | ((limbs[4] & 0x07) << 53)
+    u4 = limbs[4] >> 3
+    U = torch.stack([u0, u1, u2, u3, u4], dim=0)
+    return limbs5_to_fp32_rne_torch(
+        U, neg_zero_mask=all_neg_zero, strict_host_check=strict_host_check
+    ).reshape(orig_shape)
+
+
+def mw_e4_reduce_layout_b_torch(
+    leaves_t: Any,
+    *,
+    strict_host_check: bool = True,
+) -> Any:
+    """40-byte Layout B exact reduction (`(K, *shape)` FP32 -> `(*shape)` FP32, `K <= 127`).
+
+    Defaults to `strict_host_check=True` (fail-closed on NaN/Inf/lossy int64, `B04-F01`).
+    With `strict_host_check=False`, performs ZERO `.item()` host syncs and carries a branchless
+    non-finite poison guard returning canonical `NaN` on any `exp == 255` leaf.
+    """
+    import torch  # type: ignore
+
+    if leaves_t.ndim < 1:
+        raise ValueError("leaves_t must have leaf dimension on axis 0.")
+    k_leaves = int(leaves_t.shape[0])
+    if k_leaves < 1 or k_leaves > MW_E4_MAX_SAFE_LEAVES:
+        raise ValueError(
+            f"Wrap-safety guard: k_leaves={k_leaves} must be in [1, {MW_E4_MAX_SAFE_LEAVES}]."
+        )
+    orig_shape = tuple(leaves_t.shape[1:])
+    leaves_flat = leaves_t.reshape(k_leaves, -1)
+    packed = fp32_to_layout_b_5words_torch(
+        leaves_flat, strict_host_check=strict_host_check
+    )
+    summed = packed.sum(dim=1, dtype=torch.int64)
+    out = layout_b_5words_to_fp32_rne_torch(
+        summed, strict_host_check=strict_host_check
+    )
+    if not strict_host_check:
+        f32_flat = leaves_flat.to(torch.float32).contiguous()
+        u_raw = f32_flat.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
+        nonfinite_any = (((u_raw >> 23) & 0xFF) == 255).any(dim=0)
+        out = torch.where(nonfinite_any, torch.full_like(out, float("nan")), out)
+    return out.reshape(orig_shape)
+
+
+def mw_e4_reduce_certified_fp64_np(
+    leaves: Union[np.ndarray, Sequence[np.ndarray]],
+    *,
+    input_format: str = "fp32",
+) -> Tuple[np.ndarray, bool]:
+    """Pillar 7.2 certified FP64 fast path (`SevenPillars.md §7.2`, `Seven.binary32_safe` / `bf16_safe`).
+
+    Checks the exact dynamic-range certificate `R_x = max|x| / min_{x != 0}|x|` against the
+    formally proved safe frontier (`2^22` for binary32, `2^28` for bf16/fp16 at `n <= 127`).
+    If certified, computes exact FP64 sum -> single FP32 RNE cast (with IEEE-754 signed-zero rule)
+    and returns `(result, True)`; otherwise falls back cleanly to exact Layout-B 5-limb reduction
+    and returns `(result, False)`.
+    """
+    if input_format not in ("fp32", "bf16", "fp16"):
+        raise ValueError(f"input_format must be 'fp32', 'bf16', or 'fp16', got {input_format!r}.")
+    # One-pass owned leaf snapshot before advancing iterator (`W06-A38-R2-F01`)
+    it = (leaves[i] for i in range(leaves.shape[0])) if isinstance(leaves, np.ndarray) else iter(leaves)
+    arrs: List[np.ndarray] = []
+    ref_shape: Optional[Tuple[int, ...]] = None
+    for idx, lv in enumerate(it):
+        if len(arrs) >= MW_E4_MAX_SAFE_LEAVES:
+            raise ValueError(f"Wrap-safety guard: > {MW_E4_MAX_SAFE_LEAVES} leaves exceeds {MW_E4_MAX_SAFE_LEAVES}.")
+        snap = _as_exact_finite_fp32_np(lv, context="mw_e4_reduce_certified_fp64_np").copy()
+        if ref_shape is None:
+            ref_shape = snap.shape
+        elif snap.shape != ref_shape:
+            raise ValueError(f"mw_e4_reduce_certified_fp64_np shape mismatch at leaf {idx}: {snap.shape} != {ref_shape}.")
+        arrs.append(snap)
+    if len(arrs) == 0:
+        raise ValueError("mw_e4_reduce_certified_fp64_np requires at least one leaf tensor.")
+    stacked = np.stack(arrs, axis=0)
+    abs_s = np.abs(stacked.astype(np.float64))
+    max_v = float(np.max(abs_s)) if abs_s.size > 0 else 0.0
+    nz_mask = abs_s > 0.0
+    if not np.any(nz_mask):
+        all_nz = np.all(stacked.view(np.uint32) == np.uint32(0x80000000), axis=0)
+        out_u = np.where(all_nz, np.uint32(0x80000000), np.uint32(0))
+        return out_u.view(np.float32), True
+    min_nz = float(np.min(abs_s[nz_mask]))
+    # Verify actual input lattice membership before applying reduced p_bits (`B04-F02`)
+    if input_format == "bf16" and bool(np.all((stacked.view(np.uint32) & np.uint32(0xFFFF)) == np.uint32(0))):
+        p_bits = 8
+    elif input_format == "fp16":
+        with np.errstate(over="ignore", under="ignore"):
+            rt_f16 = stacked.astype(np.float16).astype(np.float32)
+        p_bits = 11 if bool(np.array_equal(stacked, rt_f16)) else 24
+    else:
+        p_bits = 24
+    n_k = len(arrs)
+    # Exact rational certificate: (1 + (n - 1) * max_v / min_nz) * (2^p - 1) <= 2^53 (SevenPillars.md §7.2)
+    r_x_q = Fraction(max_v) / Fraction(min_nz)
+    cert_ok = ((1 + (n_k - 1) * r_x_q) * ((1 << p_bits) - 1)) <= (1 << 53)
+    if cert_ok:
+        all_nz = np.all(stacked.view(np.uint32) == np.uint32(0x80000000), axis=0)
+        s64 = np.sum(stacked.astype(np.float64), axis=0, dtype=np.float64)
+        out32 = s64.astype(np.float32)
+        out_u = out32.view(np.uint32).copy()
+        is_z = (out_u & np.uint32(0x7FFFFFFF)) == np.uint32(0)
+        out_u = np.where(is_z, np.where(all_nz, np.uint32(0x80000000), np.uint32(0)), out_u)
+        return out_u.view(np.float32), True
+    return mw_e4_reduce_layout_b_np(arrs), False
+
+
+def mw_e4_reduce_5lazy_dist(
+    local_tensor: Any,
+    *,
+    group: Any = None,
+    strict_host_check: bool = True,
+    step_id: int = 0,
+) -> Any:
+    """Native multi-GPU NCCL `int64 SUM` exact all-reduce across `<= 127` TP ranks using true
+    40-byte Pillar-7 Layout B (`5 x int64`, zero 6th word, zero custom NCCL ops!).
+
+    Executes collective step/shape/validity preflight agreement BEFORE any payload `SUM` so a
+    rank-local input failure can NEVER desynchronize ranks or pair different steps (`VF-0332`).
+    """
     import torch  # type: ignore
     import torch.distributed as dist  # type: ignore
 
-    if callable(getattr(local_tensor, "is_complex", None)) and bool(local_tensor.is_complex()):
-        raise TypeError(f"mw_e4_reduce_5lazy_dist does not accept complex inputs (got {local_tensor.dtype}).")
-    x32 = local_tensor.to(torch.float32).contiguous()
-    if not bool(torch.isfinite(x32).all().item()):
-        raise ValueError("mw_e4_reduce_5lazy_dist requires finite FP32 local_tensor entries.")
+    # Prepare ALL local checks & bounded metadata inside a local error boundary BEFORE collective MIN/MAX
+    # so rank-local step_id / tensor / int64-range errors NEVER skip collective agreement (`W06-A38-R2-F04`)!
+    local_err: Optional[str] = None
+    local_is_type_err = False
+    step_i = 0
+    try:
+        step_i = require_strict_int(step_id, "step_id", min_value=0, max_value=(1 << 62) - 1)
+    except (ValueError, TypeError, OverflowError) as exc:
+        local_err = f"Invalid step_id: {exc}"
+        local_is_type_err = isinstance(exc, TypeError)
+
+    x32: Optional[Any] = None
+    dev = getattr(local_tensor, "device", None)
+    if local_err is None:
+        try:
+            if not isinstance(local_tensor, torch.Tensor):
+                local_err = f"mw_e4_reduce_5lazy_dist requires a torch.Tensor, got {type(local_tensor).__name__}."
+                local_is_type_err = True
+            else:
+                x32 = _validate_torch_fp32_input(
+                    local_tensor, "mw_e4_reduce_5lazy_dist", strict_host_check=strict_host_check
+                ).clone().contiguous()
+                if strict_host_check and not bool(torch.isfinite(x32).all().item()):
+                    local_err = "mw_e4_reduce_5lazy_dist requires finite FP32 local_tensor entries."
+        except Exception as exc:
+            local_err = f"mw_e4_reduce_5lazy_dist local preparation failed: {exc}"
+            local_is_type_err = isinstance(exc, TypeError)
 
     if not dist.is_available() or not dist.is_initialized():
-        return x32.clone()
+        if local_err is not None:
+            raise TypeError(local_err) if local_is_type_err else ValueError(local_err)
+        return x32.clone()  # type: ignore[union-attr]
+
     world_size = int(dist.get_world_size(group=group))
     if world_size < 1 or world_size > MW_E4_MAX_SAFE_LEAVES:
         raise ValueError(
             f"Wrap-safety guard: world_size={world_size} exceeds MW_E4_MAX_SAFE_LEAVES={MW_E4_MAX_SAFE_LEAVES}."
         )
-    orig_shape = tuple(x32.shape)
-    limbs = fp32_to_5lazy_limbs_torch(x32)
-    u = x32.reshape(-1).view(torch.int32).to(torch.int64) & 0xFFFFFFFF
-    is_neg_zero = (u == 0x80000000).to(torch.int64).reshape((1,) + orig_shape)
-    packed = torch.cat([limbs, is_neg_zero], dim=0).contiguous()
+    if dev is None:
+        backend = str(dist.get_backend(group=group)).lower()
+        dev = torch.device("cuda", torch.cuda.current_device()) if (backend == "nccl" and torch.cuda.is_available()) else torch.device("cpu")
+    # Collective preflight agreement across ALL ranks before payload SUM (`VF-0332`, `W06-A38-R2-F04`)!
+    ok_flag = 1 if local_err is None else 0
+    ndim_v = int(x32.ndim) if x32 is not None else -1
+    numel_v = min(int(x32.numel()), (1 << 62) - 1) if x32 is not None else -1
+    shape_hash = (
+        int.from_bytes(hashlib.sha256(repr(tuple(x32.shape)).encode("ascii")).digest()[:7], "little")
+        if x32 is not None
+        else 0
+    )
+    meta_min = torch.tensor([ok_flag, ndim_v, numel_v, shape_hash, step_i], dtype=torch.int64, device=dev)
+    meta_max = meta_min.clone()
+    dist.all_reduce(meta_min, op=dist.ReduceOp.MIN, group=group)
+    dist.all_reduce(meta_max, op=dist.ReduceOp.MAX, group=group)
+    min_l = meta_min.tolist()
+    max_l = meta_max.tolist()
+    if min_l[0] != 1:
+        msg = local_err or "Collective abort: peer rank failed MW-E4 input validity check (`VF-0332`)."
+        raise TypeError(msg) if (local_is_type_err or "complex" in msg) else ValueError(msg)
+    if min_l[1:] != max_l[1:]:
+        raise ValueError(
+            f"Collective abort: rank contract mismatch across group (min={min_l[1:]}, max={max_l[1:]}) (`VF-0332`)."
+        )
+    # True 5-word (40 B/elem) Layout B payload: limb 0 carries `128 * d_0 + 1[word != -0.0]`!
+    packed = fp32_to_layout_b_5words_torch(x32, strict_host_check=False).contiguous()
     dist.all_reduce(packed, op=dist.ReduceOp.SUM, group=group)
-    all_neg_zero = packed[5] == world_size
-    return limbs5_to_fp32_rne_torch(packed[:5], neg_zero_mask=all_neg_zero)
+    return layout_b_5words_to_fp32_rne_torch(packed, strict_host_check=strict_host_check)

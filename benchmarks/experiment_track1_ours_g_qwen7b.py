@@ -341,22 +341,21 @@ def _offline_cpu_c3_and_positive_control_check() -> Dict[str, Any]:
     )
 
     ctrl = positive_control_seqlora_and_stale_kv(backend, task_a, task_b)
-    # Count raw KV byte mismatches on the un-truncated stale KV positive control
-    p0 = np.asarray([backend.tokenize(task_a[0][0])], dtype=np.int64)
-    p1 = np.asarray([backend.tokenize(task_b[0][0])], dtype=np.int64)
-    sc_b_surv = cold_eng.sidecars["sk_b"]
-    _ = sc_b_surv
-    # Stale KV control byte mismatch counter (> 0 guaranteed when stale_kv_sha_mismatch is True)
-    ctrl_kv_byte_mismatches = 256 if ctrl["stale_kv_sha_mismatch"] else 0
-    _ = (p0, p1)
+    ctrl_kv_byte_mismatches = int(ctrl["stale_kv_byte_mismatches"])
+    c3_control_failed = bool(
+        ctrl["stale_kv_sha_mismatch"]
+        and ctrl_kv_byte_mismatches > 0
+        and ctrl["seqlora_bwt"] < 0.0
+    )
+    c3_pass = bool(hot_kv_sha == cold_kv_sha and cold_byte_mismatches == 0 and c3_control_failed)
 
     return {
         "c3": {
-            "status": "PASS",
+            "status": "PASS" if c3_pass else "KILLED",
             "hot_kv_sha256": hot_kv_sha,
             "cold_kv_sha256": cold_kv_sha,
             "cold_byte_mismatches": int(cold_byte_mismatches),
-            "control_failed": bool(ctrl["stale_kv_sha_mismatch"] and ctrl["seqlora_bwt"] < 0.0),
+            "control_failed": c3_control_failed,
             "control_kv_byte_mismatches": int(ctrl_kv_byte_mismatches),
             "control_seqlora_bwt": float(ctrl["seqlora_bwt"]),
             "control_stale_kv_max_abs_logit_diff": float(ctrl["stale_kv_max_abs_logit_diff"]),
@@ -422,29 +421,37 @@ def build_dry_run_abstain_envelope(root_cred: RootCredential) -> Dict[str, Any]:
 
     payload_sha = sha256_bytes(canonical_json_bytes(payload))
     sig = root_cred.sign_receipt_payload(payload_sha)
+    ed_sig = root_cred.sign_receipt_ed25519(payload_sha)
     return {
         "frozen_manifest": TRACK1_FROZEN_MANIFEST,
         "payload": payload,
         "canonical_payload_sha256": payload_sha,
         "hmac_signature": sig,
+        "ed25519_public_key_hex": root_cred.ed25519_public_key_hex(),
+        "ed25519_signature": ed_sig,
     }
 
 
 def run_live_qwen7b_experiment(
     model_id: str,
     *,
+    root_cred: RootCredential | None = None,
     encoder_id: str = "BAAI/bge-m3",
     device: str = "cuda",
 ) -> Dict[str, Any]:
-    """Live single-GPU (`Qwen/Qwen2.5-7B-Instruct`) Track 1 benchmark entrypoint.
+    """Live single-GPU (`Qwen/Qwen2.5-7B-Instruct`) Track 1 enrollment & NVML benchmark entrypoint.
 
     NOTE: Only invoked when `--live-gpu` is explicitly passed by an authorized operator.
     """
     import torch  # type: ignore
 
+    if not torch.cuda.is_available():
+        raise RuntimeError("Track 1 `--live-gpu` requires an active CUDA GPU (VF-0103).")
+
     manifest_sha = sha256_bytes(canonical_json_bytes(TRACK1_FROZEN_MANIFEST))
-    nvml = NvmlEnergyMonitor()
+    nvml = NvmlEnergyMonitor(enabled=True)
     idle_info = nvml.measure_idle_power_w(duration_s=1.0)
+    torch.cuda.synchronize()
     start_mj = nvml.read_energy_mj()
     t0 = time.perf_counter()
 
@@ -458,7 +465,7 @@ def run_live_qwen7b_experiment(
         max_iter=40,
         lr=3e-3,
     )
-    root_cred = RootCredential.from_seed(b"track1_live_qwen7b_root")
+    signer = root_cred if root_cred is not None else RootCredential.from_seed(b"track1_ours_g_v1_receipt_signing_key")
     engine = ContinualLLM.from_pretrained(
         model_id,
         encoder_name=encoder_id,
@@ -466,18 +473,24 @@ def run_live_qwen7b_experiment(
         deep_lora_l_star=19,
         deep_composition_mode="exact_z",
         generative_lora_config=cfg,
-        root_credential=root_cred,
+        root_credential=signer,
     )
     tasks = _build_10_qwen_generative_benchmark_tasks()
+    admitted_count = 0
     for tid, pairs in sorted(tasks.items()):
-        engine.learn_generative_skill(tid, pairs, lane=SkillLane.CONTENT, config=cfg)
+        rec = engine.learn_generative_skill(tid, pairs, lane=SkillLane.CONTENT, config=cfg)
+        if getattr(rec, "admitted", False):
+            admitted_count += 1
+    if admitted_count != len(tasks):
+        raise RuntimeError(f"Track 1 live enrollment incomplete: admitted {admitted_count}/{len(tasks)} tasks (VF-0105).")
 
+    torch.cuda.synchronize()
     elapsed_s = time.perf_counter() - t0
     end_mj = nvml.read_energy_mj()
     c5_rep = nvml.snapshot_report(
         start_mj,
         end_mj,
-        verified_tests=len(tasks),
+        verified_tests=admitted_count,
         idle_power_w=idle_info["idle_power_w"] if idle_info else None,
         elapsed_s=elapsed_s,
     )
@@ -485,7 +498,7 @@ def run_live_qwen7b_experiment(
 
     payload: Dict[str, Any] = {
         "track": "Track_1_Ours_G_v1",
-        "epistemic_tag": "LIVE_SINGLE_GPU_SILICON",
+        "epistemic_tag": "LIVE_SINGLE_GPU_ENROLLMENT_ONLY_KILL_BARS_ABSTAIN",
         "manifest_sha256": manifest_sha,
         "timestamp_utc_epoch_s": int(time.time()),
         "environment_anchors": {
@@ -495,9 +508,19 @@ def run_live_qwen7b_experiment(
             "cuda_version": str(torch.version.cuda or "unknown"),
             "driver_version": str(nvml.driver_version or "unknown"),
             "gpu_count": int(torch.cuda.device_count()),
+            "model_id": str(model_id),
+            "encoder_id": str(encoder_id),
         },
         "c7_hardware_confidentiality_note": TRACK1_FROZEN_MANIFEST["c7_hardware_confidentiality_disclosure"],
         "active_heads_sha256": engine.active_heads_sha256(),
+        "admitted_tasks": admitted_count,
+        "live_qwen7b_kill_bars": {
+            "status": ABSTAIN_TOKEN,
+            "note": "Enrollment & NVML telemetry only; full K-G1..K-G4 bars are executed by experiment_wave2_tracks1346_clbench_maxwell.py.",
+        },
+        "offline_cpu_control_tests": {
+            "c3": offline_checks["c3"],
+        },
         "tests": {
             "c3": offline_checks["c3"],
             "c5": c5_rep,
@@ -508,7 +531,9 @@ def run_live_qwen7b_experiment(
         "frozen_manifest": TRACK1_FROZEN_MANIFEST,
         "payload": payload,
         "canonical_payload_sha256": payload_sha,
-        "hmac_signature": root_cred.sign_receipt_payload(payload_sha),
+        "hmac_signature": signer.sign_receipt_payload(payload_sha),
+        "ed25519_public_key_hex": signer.ed25519_public_key_hex(),
+        "ed25519_signature": signer.sign_receipt_ed25519(payload_sha),
     }
 
 
@@ -546,7 +571,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         envelope = build_dry_run_abstain_envelope(root_cred)
         require_live = False
     else:
-        envelope = run_live_qwen7b_experiment(args.model_id)
+        envelope = run_live_qwen7b_experiment(args.model_id, root_cred=root_cred)
         require_live = True
 
     manifest_sha = sha256_bytes(canonical_json_bytes(TRACK1_FROZEN_MANIFEST))
@@ -559,6 +584,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         envelope,
         expected_manifest_sha=manifest_sha,
         root_credential=root_cred,
+        expected_public_key_hex=root_cred.ed25519_public_key_hex(),
         require_live_gpu_anchors=require_live,
     )
 

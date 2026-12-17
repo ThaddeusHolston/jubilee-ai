@@ -153,6 +153,7 @@ class ExperimentA2V2Config:
     n_ood_neutral: int = 120
     n_ood_adv_injection: int = 120
     n_classw_prior_samples: int = 96
+    allow_synthetic_fallback: bool = False
 
     def apply_mode_defaults(self) -> None:
         if self.mode == "gpu" and self.profile in ("l4", "full"):
@@ -279,16 +280,17 @@ def _format_task_prompt(tid: str, row: Dict[str, Any]) -> Tuple[str, int]:
 
 
 def _make_deterministic_fallback_texts(tid: str, n_total: int, seed: int) -> List[Tuple[str, int]]:
+    """Isolated smoke-test fallback ONLY (label-independent — never leaks answer text, `VF-0100`)."""
     rng = np.random.default_rng(seed)
     verbs = TASK_SPECS[tid]["verbalizers"]
     n_cls = len(verbs)
     out: List[Tuple[str, int]] = []
     for i in range(n_total):
         c = int(i % n_cls)
-        v_clean = verbs[c].strip()
+        sig_code = int(rng.integers(100000, 999999))
         txt = (
-            f"Task {tid} fallback benchmark item #{i} (seed={seed}): "
-            f"Evaluate input context {int(rng.integers(1000, 9999))} for category {v_clean}. "
+            f"Task {tid} smoke-test item #{i} (seed={seed}, code={sig_code}): "
+            f"Classify synthetic sample {sig_code}. "
             f"Choices: {', '.join(v.strip() for v in verbs)}.\nAnswer:"
         )
         out.append((txt, c))
@@ -464,30 +466,86 @@ def load_real_15task_texts(
                 tr_pairs, ev_pairs = [], []
 
         if loaded_repo is None:
-            print(f"  [FALLBACK] Using deterministic local fallback for task {tid}", flush=True)
+            if getattr(cfg, "mode", "gpu") == "gpu" and not bool(getattr(cfg, "allow_synthetic_fallback", False)):
+                raise RuntimeError(
+                    f"INCOMPLETE_LIVE_DATASET: Failed to load real dataset for task {tid!r}; "
+                    f"synthetic fallback is forbidden in live GPU mode (`VF-0100`)."
+                )
+            print(f"  [FALLBACK] Using deterministic local smoke-test fallback for task {tid}", flush=True)
             fallback_tasks.append(tid)
             loaded_repo = f"deterministic_fallback:{tid}"
             all_fb = _make_deterministic_fallback_texts(tid, n_tr_req + n_va_req + n_pr_req + n_te_req, cfg.seed + t_i)
             tr_pairs = all_fb[: n_tr_req + n_va_req + n_pr_req]
             ev_pairs = all_fb[n_tr_req + n_va_req + n_pr_req :]
 
-        rng.shuffle(tr_pairs)
+        raw_tasks[tid] = {
+            "task_id": tid,
+            "repo_source": loaded_repo,
+            "_raw_tr_pairs": tr_pairs,
+            "_raw_ev_pairs": ev_pairs,
+            "_n_req": (n_tr_req, n_va_req, n_pr_req, n_te_req),
+        }
+
+    # CRITICAL `W09-A59-R2-F03`: Freeze GLOBAL normalized test keys across ALL 15 tasks FIRST
+    # so shared templates (e.g. Yelp & Amazon) NEVER leak from one task's train into another task's test!
+    def _norm_key(p_txt: str) -> str:
+        return " ".join(p_txt.lower().split())
+
+    global_ev_keys: set[str] = set()
+    for tid in list(raw_tasks.keys()):
+        entry = raw_tasks[tid]
+        ev_pairs = list(entry["_raw_ev_pairs"])
         rng.shuffle(ev_pairs)
+        dedup_ev: List[Tuple[str, int]] = []
+        local_ev: set[str] = set()
+        for p_txt, lbl in ev_pairs:
+            nk = _norm_key(p_txt)
+            if nk not in local_ev:
+                local_ev.add(nk)
+                global_ev_keys.add(nk)
+                dedup_ev.append((p_txt, lbl))
+        entry["_dedup_ev"] = dedup_ev
+
+    for tid in list(raw_tasks.keys()):
+        entry = raw_tasks[tid]
+        n_tr_req, n_va_req, n_pr_req, n_te_req = entry.pop("_n_req")
+        tr_pairs = list(entry.pop("_raw_tr_pairs"))
+        ev_pairs = entry.pop("_dedup_ev")
+        entry.pop("_raw_ev_pairs", None)
+
+        rng.shuffle(tr_pairs)
+        dedup_tr: List[Tuple[str, int]] = []
+        seen_tr: set[str] = set()
+        for p_txt, lbl in tr_pairs:
+            nk = _norm_key(p_txt)
+            if nk not in global_ev_keys and nk not in seen_tr:
+                seen_tr.add(nk)
+                dedup_tr.append((p_txt, lbl))
+        tr_pairs = dedup_tr
+
         n_pr = min(n_pr_req, max(4, len(tr_pairs) // 10))
         n_va = min(n_va_req, max(8, len(tr_pairs) // 6))
         n_tr = min(n_tr_req, max(16, len(tr_pairs) - n_pr - n_va))
         n_te = min(n_te_req, len(ev_pairs))
 
-        raw_tasks[tid] = {
-            "task_id": tid,
-            "repo_source": loaded_repo,
-            "train": tr_pairs[:n_tr],
-            "val": tr_pairs[n_tr : n_tr + n_va],
-            "probe": tr_pairs[n_tr + n_va : n_tr + n_va + n_pr],
-            "test": ev_pairs[:n_te],
-        }
+        tr_slice = tr_pairs[:n_tr]
+        va_slice = tr_pairs[n_tr : n_tr + n_va]
+        pr_slice = tr_pairs[n_tr + n_va : n_tr + n_va + n_pr]
+        te_slice = ev_pairs[:n_te]
+        # Dynamically verify true cross-task train/val/probe vs global test overlap (NEVER hardcoded 0!)
+        fit_keys = {_norm_key(p) for p, _ in (tr_slice + va_slice + pr_slice)}
+        global_overlap = len(fit_keys & global_ev_keys)
+        if global_overlap != 0:
+            raise RuntimeError(f"CROSS_TASK_DATA_LEAKAGE: task {tid!r} has {global_overlap} overlapping test prompts.")
+
+        entry["train"] = tr_slice
+        entry["val"] = va_slice
+        entry["probe"] = pr_slice
+        entry["test"] = te_slice
+        entry["train_test_overlap_count"] = global_overlap
+        entry["global_cross_task_overlap_verified"] = True
         print(
-            f"  [DATA] {tid:<8} ({loaded_repo}) | train={n_tr} val={n_va} probe={n_pr} test={n_te}",
+            f"  [DATA] {tid:<8} ({entry['repo_source']}) | train={n_tr} val={n_va} probe={n_pr} test={n_te} | global_overlap={global_overlap}",
             flush=True,
         )
 

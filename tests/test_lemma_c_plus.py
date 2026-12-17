@@ -476,7 +476,7 @@ class TestLemmaCPlusVerified(unittest.TestCase):
         # 8. Exact-Z 2^-12 serving margin in ContinualLLM.comp_bank
         from jubilee_ai.cli import _demo_skill_datasets
         ds = _demo_skill_datasets()
-        llm = ContinualLLM.create_offline_demo(seed=42, root_credential=RootCredential.from_seed(b"qmargin"))
+        llm = ContinualLLM.create_offline_demo(seed=42, root_credential=RootCredential.from_seed(b"qmargin_root"))
         rep = llm.learn_skill("sentiment_reviews", ds["sentiment_reviews"], lane="content", use_lemma_c_plus=True)
         assert rep.w_cert_plus_nats is not None
         comp_sk = llm.comp_bank.active_skills["sentiment_reviews"]

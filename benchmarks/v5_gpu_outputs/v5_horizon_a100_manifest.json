@@ -1,0 +1,21 @@
+{
+  "engine_source_tree_sha256": "bfe3296cc831d4ee01cd0a8c4c79d81dd2ca009638679ea814834f82dade1858",
+  "large_model_id": "Qwen/Qwen2.5-7B-Instruct",
+  "mode": "gpu",
+  "schema": "jubilee_v5_horizon_manifest_v1",
+  "seeds": [
+    42,
+    101,
+    2026,
+    7777,
+    31415
+  ],
+  "small_model_id": "Qwen/Qwen2.5-0.5B",
+  "stages": [
+    "stage1_ssrs_pooled_transfer",
+    "stage2_kc2_softmax_trust_region",
+    "stage3_bitemporal_paraphrase_ood",
+    "stage4_rl_stiefel_safety_and_witness"
+  ],
+  "version": "5.0.0"
+}

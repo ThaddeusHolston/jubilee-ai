@@ -177,8 +177,20 @@ class TestLifelongJubileeTrack4(unittest.TestCase):
         self.assertTrue(was_capped_s)
         self.assertLessEqual(sigma_s, 0.65 + 1e-6)
         self.assertLessEqual(lora_seed.max_p4_spectral_norm(), 0.65 + 1e-6)
+        sigma_s_last, _ = lora_seed.set_slot_core(27, rng.normal(0.0, 2.0, size=(16, 16)))
+        self.assertLessEqual(sigma_s_last, 0.65 + 1e-6)
         x_probe = rng.normal(0.0, 1.0, size=(3, 128))
-        np.testing.assert_array_equal(lora_seed.forward_slot_delta(0, x_probe, gate_open=False), np.zeros((3, 128)))
+        x_row_norms = np.linalg.norm(x_probe, axis=-1)
+        for s_idx in (0, 27):
+            np.testing.assert_array_equal(lora_seed.forward_slot_delta(s_idx, x_probe, gate_open=False), np.zeros((3, 128)))
+            y_open = lora_seed.forward_slot_delta(s_idx, x_probe, gate_open=True)
+            self.assertGreater(float(np.max(np.abs(y_open))), 1e-4, "Open gate must emit nonzero delta (VF-0340)")
+            # Explicit matrix-product parity + spectral norm bound
+            from jubilee_ai.data_plane import dequantize_rows_sym_int8
+            c_dec = dequantize_rows_sym_int8(lora_seed._cores_q8[s_idx], lora_seed._scales_f16[s_idx])
+            expected_y = (((x_probe @ lora_seed._regen_seed_a(s_idx).T) @ c_dec.T) @ lora_seed.frames[s_idx].U_out.T) * lora_seed.scaling
+            np.testing.assert_allclose(y_open, expected_y, rtol=1e-12, atol=1e-12)
+            self.assertTrue(np.all(np.linalg.norm(y_open, axis=-1) <= (0.65 + 1e-3) * x_row_norms + 1e-6))
 
         # Pluggable Class-W SVD `(U_s, V_s)` + `R x R` core (`112 = 28x4` q/k/v/o slots: `224 KiB` @ R=32, `28 KiB` diag @ R=128)
         frames_112_r32 = Compressed28LayerLoRASidecar.build_default_frames(
@@ -191,6 +203,15 @@ class TestLifelongJubileeTrack4(unittest.TestCase):
         sigma_c, capped_c = lora_svd_224k.set_slot_core(0, rng.normal(0.0, 2.0, size=(32, 32)))
         self.assertTrue(capped_c)
         self.assertLessEqual(sigma_c, 0.50 + 1e-6)
+        lora_svd_224k.set_slot_core(111, rng.normal(0.0, 2.0, size=(32, 32)))
+        for s_idx in (0, 111):
+            np.testing.assert_array_equal(lora_svd_224k.forward_slot_delta(s_idx, x_probe, gate_open=False), np.zeros((3, 128)))
+            y_svd = lora_svd_224k.forward_slot_delta(s_idx, x_probe, gate_open=True)
+            self.assertGreater(float(np.max(np.abs(y_svd))), 1e-4)
+            fr_s = lora_svd_224k.frames[s_idx]
+            exp_svd = ((x_probe @ fr_s.V_in.T) @ lora_svd_224k._cores_f16[s_idx].astype(np.float64).T) @ fr_s.U_out.T
+            np.testing.assert_allclose(y_svd, exp_svd, rtol=1e-12, atol=1e-12)
+            self.assertTrue(np.all(np.linalg.norm(y_svd, axis=-1) <= (0.50 + 1e-3) * x_row_norms + 1e-6))
 
         frames_112_r128 = Compressed28LayerLoRASidecar.build_default_frames(
             d_in=128, d_out=128, num_slots=112, basis_rank=128, include_v_in=True
@@ -199,6 +220,16 @@ class TestLifelongJubileeTrack4(unittest.TestCase):
             "lora_diag_28k", frames_112_r128, d_in=128, basis_mode="classw_svd_core", core_kind="diagonal_fp16", max_spectral_norm=0.50
         )
         self.assertEqual(lora_diag_28k.persistent_bytes(), 28 * 1024)  # Exact 28.00 KiB!
+        lora_diag_28k.set_slot_core(0, rng.normal(0.0, 2.0, size=(128,)))
+        lora_diag_28k.set_slot_core(111, rng.normal(0.0, 2.0, size=(128,)))
+        for s_idx in (0, 111):
+            np.testing.assert_array_equal(lora_diag_28k.forward_slot_delta(s_idx, x_probe, gate_open=False), np.zeros((3, 128)))
+            y_dg = lora_diag_28k.forward_slot_delta(s_idx, x_probe, gate_open=True)
+            self.assertGreater(float(np.max(np.abs(y_dg))), 1e-4)
+            fr_d = lora_diag_28k.frames[s_idx]
+            exp_dg = ((x_probe @ fr_d.V_in.T) * lora_diag_28k._cores_f16[s_idx].astype(np.float64)) @ fr_d.U_out.T
+            np.testing.assert_allclose(y_dg, exp_dg, rtol=1e-12, atol=1e-12)
+            self.assertTrue(np.all(np.linalg.norm(y_dg, axis=-1) <= (0.50 + 1e-3) * x_row_norms + 1e-6))
 
         # End-to-End ContinualLLM with `enable_64kib_codec=True` + cross-epoch GDPR `Hot == Cold`
         root = RootCredential.from_seed(b"track4_cllm_codec_root")
@@ -262,11 +293,13 @@ class TestLifelongJubileeTrack4(unittest.TestCase):
 
         slots: Dict[str, DualViewSkillSlot] = {}
         mu_all = np.zeros((k_skills, d_emb), dtype=np.float64)
+        proto_noise_scale = 0.25 / float(np.sqrt(float(d_emb)))
+        query_noise_scale = 0.15 / float(np.sqrt(float(d_emb)))
         for i in range(k_skills):
             sid = f"sk_{i:05d}"
             dom = domain_centers[i % 50]
             mu = _l2_normalize_rows((0.65 * dom + 1.15 * rng.normal(0.0, 1.0, size=d_emb))[None, :])[0]
-            protos = _l2_normalize_rows(mu[None, :] + 0.08 * rng.normal(0.0, 1.0, size=(4, d_emb)))
+            protos = _l2_normalize_rows(mu[None, :] + proto_noise_scale * rng.normal(0.0, 1.0, size=(4, d_emb)))
             mu_fp16 = _l2_normalize_rows(mu.astype(np.float16).astype(np.float64)[None, :])[0]
             protos_fp16 = _l2_normalize_rows(protos.astype(np.float16).astype(np.float64))
             slot = DualViewSkillSlot(
@@ -305,29 +338,50 @@ class TestLifelongJubileeTrack4(unittest.TestCase):
         queries = np.zeros((n_queries, d_emb), dtype=np.float64)
         for qi, tid in enumerate(q_targets):
             p0 = slots[f"sk_{int(tid):05d}"].proto_E_fp16[0]
-            queries[qi] = _l2_normalize_rows((p0 + 0.04 * rng.normal(0.0, 1.0, size=d_emb))[None, :])[0]
+            queries[qi] = _l2_normalize_rows((p0 + query_noise_scale * rng.normal(0.0, 1.0, size=d_emb))[None, :])[0]
 
+        # Unrestricted exact brute-force over ALL 10,000 slots (VF-0032: no top-32 pre-filter, no None == None inflation!)
+        proto_all = np.stack([slots[f"sk_{i:05d}"].proto_E_fp16 for i in range(k_skills)], axis=0)  # (K, 4, D)
+        floors_all = np.array([slots[f"sk_{i:05d}"].floor_E for i in range(k_skills)], dtype=np.float64)
         bf_winners: List[Optional[str]] = []
         for qi in range(n_queries):
             q = queries[qi]
-            top32 = np.argpartition(-(mu_all @ q), 32)[:32]
-            best_sid: Optional[str] = None
-            best_sc = -1e18
-            for ti in sorted(top32.tolist()):
-                s = slots[f"sk_{ti:05d}"]
-                sc = 0.55 * float(np.max(s.proto_E_fp16 @ q)) + 0.45 * float(np.dot(s.mu_E_fp16, q))
-                if sc >= s.floor_E and sc > best_sc:
-                    best_sc = sc
-                    best_sid = s.skill_id
-            bf_winners.append(best_sid)
+            max_p_all = np.max(np.einsum("kpd,d->kp", proto_all, q), axis=1)
+            scores_all = 0.55 * max_p_all + 0.45 * (mu_all @ q)
+            elig = np.flatnonzero(scores_all >= floors_all)
+            if elig.size == 0:
+                bf_winners.append(None)
+            else:
+                # Deterministic tie-break on lowest skill_id index
+                best_pos = int(elig[int(np.argmax(scores_all[elig]))])
+                bf_winners.append(f"sk_{best_pos:05d}")
+
+        positive_bf_queries = sum(1 for w in bf_winners if w is not None)
+        self.assertGreaterEqual(
+            positive_bf_queries,
+            int(0.95 * n_queries),
+            f"VF-0032: Need >= 95% positive non-None targets in 10k benchmark, got {positive_bf_queries}/{n_queries}",
+        )
+
+        # Positive control: an empty index MUST score 0.0% positive recall (kills VF-0032 vacuous None == None bug!)
+        empty_idx = HierarchicalPQCodebookIndex(
+            dim_e=d_emb, n_trees=4, sub_dim=16, probe_l1=3, probe_l2=3, probe_l3=3, exact_small_k=64, class_w_embeddings=cw_E
+        )
+        empty_pos_hits = sum(
+            1 for qi in range(n_queries) if bf_winners[qi] is not None and bf_winners[qi] in empty_idx.query_candidates(queries[qi])
+        )
+        self.assertEqual(empty_pos_hits, 0, "Empty index must score exact 0 positive hits (VF-0032)")
 
         _ = idx.query_candidates(queries[0])
         latencies_ms: List[float] = []
-        pq_hits = 0
+        pos_hits = 0
+        cand_in_set_hits = 0
+        cand_sizes: List[int] = []
         for qi in range(n_queries):
             q = queries[qi]
             t0 = time.perf_counter()
             cands = idx.query_candidates(q)
+            cand_sizes.append(len(cands))
             best_sid = None
             best_sc = -1e18
             for sid in cands:
@@ -337,11 +391,18 @@ class TestLifelongJubileeTrack4(unittest.TestCase):
                     best_sc = sc
                     best_sid = sid
             latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-            if best_sid == bf_winners[qi]:
-                pq_hits += 1
+            if bf_winners[qi] is not None:
+                if bf_winners[qi] in cands:
+                    cand_in_set_hits += 1
+                if best_sid == bf_winners[qi]:
+                    pos_hits += 1
 
-        recall_at_1 = pq_hits / float(n_queries)
+        recall_at_1 = pos_hits / float(positive_bf_queries)
+        cand_recall = cand_in_set_hits / float(positive_bf_queries)
+        mean_cands = float(np.mean(cand_sizes))
         med_ms = float(np.median(latencies_ms))
+        self.assertGreaterEqual(cand_recall, 0.99, f"Candidate recall below 99%: {cand_recall:.4f}")
+        self.assertLess(mean_cands, float(k_skills // 5), f"Index failed to prune candidates: mean={mean_cands:.1f}")
 
         # Excise 500 skills and attempt 1,500 decoy / re-enrollment attacks
         false_admissions = 0
@@ -416,6 +477,64 @@ class TestLifelongJubileeTrack4(unittest.TestCase):
             if k_id != "B":
                 hnsw_cold.insert(k_id, v_vec)
         self.assertNotEqual(hnsw_hot.graph_digest(), hnsw_cold.graph_digest())
+
+        # VF-0088: Exercise the exact 16,383 / 16,384 / 16,385 hierarchical tree search boundary + deletion across boundary!
+        d_b = 48
+        b_rng = np.random.default_rng(20261213)
+        b_idx = HierarchicalPQCodebookIndex(
+            dim_e=d_b, n_trees=4, sub_dim=8, probe_l1=3, probe_l2=3, probe_l3=3, exact_small_k=16384
+        )
+        raw_mu_b = _l2_normalize_rows(b_rng.normal(0.0, 1.0, size=(16385, d_b)))
+        z8 = np.zeros((1, 8), dtype=np.float64)
+        z8_1 = np.zeros(8, dtype=np.float64)
+        sub_b = np.zeros((1, d_b), dtype=np.float64)
+
+        def _make_b_slot(i_slot: int) -> DualViewSkillSlot:
+            v = raw_mu_b[i_slot]
+            return DualViewSkillSlot(
+                skill_id=f"b_{i_slot:05d}",
+                lane=SkillLane.CONTENT,
+                role_key=f"role:b_{i_slot:05d}",
+                proto_E_fp16=v[None, :],
+                mu_E_fp16=v,
+                proto_H_fp16=z8,
+                mu_H_fp16=z8_1,
+                sub_E_fp16=sub_b,
+                sub_H_fp16=z8,
+                floor_E=0.80,
+                floor_H=0.0,
+                z_floor=-5.0,
+                floor_sub_E=0.0,
+                floor_sub_H=0.0,
+                mu_sE=0.95,
+                std_sE=0.02,
+                mu_sH=0.95,
+                std_sH=0.02,
+            )
+
+        for i_slot in range(16383):
+            b_idx.enroll(_make_b_slot(i_slot))
+        q_target_b = raw_mu_b[42]
+        c_16383 = b_idx.query_candidates(q_target_b)
+        self.assertEqual(b_idx.last_query_path, "exact_scan")
+        self.assertIn("b_00042", c_16383)
+
+        b_idx.enroll(_make_b_slot(16383))
+        c_16384 = b_idx.query_candidates(q_target_b)
+        self.assertEqual(b_idx.last_query_path, "exact_scan")
+        self.assertIn("b_00042", c_16384)
+
+        # 16,385th live skill MUST switch to the hierarchical tree branch!
+        b_idx.enroll(_make_b_slot(16384))
+        c_16385 = b_idx.query_candidates(q_target_b)
+        self.assertEqual(b_idx.last_query_path, "hierarchical_tree", "VF-0088: 16,385 live skills must enter hierarchical_tree")
+        self.assertIn("b_00042", c_16385)
+
+        # Excising 1 skill across the boundary MUST return to exact_scan!
+        b_idx.excise("b_16384")
+        c_back = b_idx.query_candidates(q_target_b)
+        self.assertEqual(b_idx.last_query_path, "exact_scan")
+        self.assertIn("b_00042", c_back)
 
     def test_kl3_100_cycle_sleep_consolidation_gdpr_pinning_and_quarantine(self) -> None:
         """Verify 100 consecutive Class-W sleep cycles, pinned GDPR Hot == Cold, transfer > +0.50, & quarantine."""

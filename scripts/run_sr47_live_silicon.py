@@ -53,7 +53,7 @@ import numpy as np
 # Ensure local checkout `src/` is importable when executed directly from repo
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_DIR = REPO_ROOT / "src"
-if SRC_DIR.exists() and str(SRC_DIR) not in sys.path:
+if os.environ.get("JUBILEE_TEST_INSTALLED") != "1" and SRC_DIR.exists() and str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from jubilee_ai import __version__  # noqa: E402
@@ -592,13 +592,27 @@ def run_sr47_certification(args: argparse.Namespace) -> int:
         },
     }
 
-    root = RootCredential.from_seed(args.root_seed.encode("utf-8"), root_id="jubilee-sr47-root-v1")
+    _OFFLINE_FIXTURE_SEED = "jubilee-sr47-preregistered-root-v1"
+    env_seed = os.environ.get(str(args.root_seed_env), "") if getattr(args, "root_seed_env", None) else ""
+    if is_live_gpu:
+        raw_seed = args.root_seed if args.root_seed is not None else env_seed
+        if not raw_seed or raw_seed == _OFFLINE_FIXTURE_SEED:
+            raise ValueError(
+                "SR-47 live-gpu mode requires an explicit non-fixture root seed via "
+                f"--root-seed-env ({args.root_seed_env}) or --root-seed."
+            )
+    else:
+        raw_seed = args.root_seed if args.root_seed is not None else (env_seed or _OFFLINE_FIXTURE_SEED)
+
+    root = RootCredential.from_seed(raw_seed.encode("utf-8"), root_id="jubilee-sr47-root-v1")
     payload_sha = sha256_bytes(canonical_json_bytes(payload))
     envelope: Dict[str, Any] = {
         "canonical_payload_sha256": payload_sha,
         "root_id": root.root_id,
         "root_fingerprint": root.public_key_fingerprint(),
         "hmac_signature": root.sign_receipt_payload(payload_sha),
+        "ed25519_public_key_hex": root.ed25519_public_key_hex(),
+        "ed25519_signature": root.sign_receipt_ed25519(payload_sha),
         "manifest_file": manifest_path.name,
         "payload": payload,
     }
@@ -671,7 +685,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--c5-queries", type=int, default=64)
     p.add_argument("--c5-tokens-per-query", type=int, default=128)
     p.add_argument("--idle-window-s", type=float, default=2.0)
-    p.add_argument("--root-seed", type=str, default="jubilee-sr47-preregistered-root-v1")
+    p.add_argument("--root-seed", type=str, default=None, help="Explicit signing root seed (offline fixture default applies ONLY in --mode offline-dryrun)")
+    p.add_argument("--root-seed-env", type=str, default="JUBILEE_SR47_ROOT_SEED", help="Environment variable holding signing root seed for --mode live-gpu")
     return p
 
 

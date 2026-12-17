@@ -1,0 +1,153 @@
+{
+  "schema": "jubilee_v100_stage11_signed_envelope_v1",
+  "version": "10.0.0",
+  "signing_mode": "ENV_PROVIDED",
+  "canonical_payload_sha256": "f5053dfd6f2c1ea8b8ec8fb63c60e55314b8c416c2fdfd5166c715cad09ef535",
+  "ed25519_public_key_hex": "6fd68b941e8a5cceec927421ad63c39dc14e6cf03dbca0cadb0cee958a84d47b",
+  "ed25519_signature_hex": "3784f9e8dcb22036a98d79aa6752c6042e4332dbbe5180308f7c187b2dbba17b99e30d3ceb7854f84d423fb0c42ece01d671b2b1f1abe520c2bde8d3ea4cec03",
+  "payload": {
+    "schema": "jubilee_v100_stage11_payload_v1",
+    "version": "10.0.0",
+    "epistemic_tag": "EMPIRICAL_ON_SILICON_A100",
+    "engine_source_tree_sha256": "f04c9432b69832edf8b30206a6d96f82b2ec9e4c3069079de13b9ac2e0749dcf",
+    "manifest_sha256": "b253ba92fba679bbb7334c427420d67dd6a8e6461bac034e6cd9e46d33a8483f",
+    "hardware": {
+      "python": "3.12.3",
+      "numpy": "2.5.3",
+      "gpu_name": "NVIDIA A100-SXM4-40GB",
+      "cuda": "13.0",
+      "torch": "2.14.1+cu130"
+    },
+    "peak_vram_gib": 14.34,
+    "peak_vram_gb": 15.398,
+    "total_elapsed_seconds": 25.575,
+    "all_stages_passed": true,
+    "stages": {
+      "stage11a_precision_banded_accrual_and_toeplitz": {
+        "stage": "stage11a_precision_banded_accrual_and_toeplitz",
+        "status": "PASS",
+        "hidden_dim": 3584,
+        "qwen_h0_norm": 331.654125,
+        "t65536_kappa_b0_freeze": 256.0,
+        "t65536_kappa_b1_radical": 15.999834,
+        "t65536_b1_nstar_savings_vs_freeze_x": 256.01,
+        "t65536_kappa_b255_taper": 7.5495,
+        "t65536_kappa_b255_restart": 45.3502,
+        "t65536_b255_nstar_savings_vs_restart_x": 36.08,
+        "post_window_whitener_leak": 0.0,
+        "post_exit_whitened_energy": 0.0,
+        "paired_stream_whitened_energy": 0.607291,
+        "whitened_innovation_recon_err": 2.220446049250313e-15,
+        "d03_t87600_dirichlet_lb": 5.49169,
+        "d03_t87600_rank_one_kappa": 5.94681,
+        "d03_t87600_cohort_reduction_pct_vs_cap": 19.571,
+        "d05_mu1_min_integer_scales": [
+          3,
+          7,
+          21,
+          65
+        ],
+        "d05_mu20_deep_tail_scale": 130,
+        "d07_sovereign_mu_min": 4.107498,
+        "d07_sovereign_isolated_at_mu1": true,
+        "elapsed_seconds": 3.212
+      },
+      "stage11b_byzantine_private_revocable_sv_pooling": {
+        "stage": "stage11b_byzantine_private_revocable_sv_pooling",
+        "status": "PASS",
+        "pool_dim_D": 96,
+        "sketch_cols_k": 12,
+        "clean_tenants": 240,
+        "excised_tenants": 40,
+        "byzantine_coalition_count_in_budget": 26,
+        "delsha_exact_hot_eq_cold": true,
+        "sticky_tombstone_blocked": true,
+        "clean_pool_accepted": true,
+        "clean_pool_accepted_trials": "5/5",
+        "clean_sv_op_norm": 0.631,
+        "clean_eigvec_overlap_actual": 0.4136,
+        "clean_certified_rho_used": 0.4135,
+        "clean_overlap_premise_verified": true,
+        "clean_perturbation_premise_verified": true,
+        "coalition_eigvec_overlap_actual": 0.3524,
+        "coalition_overlap_premise_verified": true,
+        "byzantine_projected_sq_max_eig": 0.6078,
+        "byzantine_projected_sq_blind": true,
+        "byzantine_sv_op_norm": 1.622,
+        "byzantine_cross_col_caught": true,
+        "bias_radius_cross_vs_square": [
+          0.6259,
+          1.0667
+        ],
+        "elapsed_seconds": 0.297
+      },
+      "stage11c_omitted_sibling_store_and_covering_router": {
+        "stage": "stage11c_omitted_sibling_store_and_covering_router",
+        "status": "PASS",
+        "omitted_sibling_max_writes": 5,
+        "omitted_sibling_delsha_ok": true,
+        "measured_fixture_max_contrast_signed_bits": 11,
+        "vi1_conditional_old_vs_new_bits_per_scalar": [
+          10.0,
+          5.6875
+        ],
+        "vi1_old_vs_new_bits_per_scalar": [
+          10.0,
+          5.6875
+        ],
+        "ternary_opt_b_and_rewrites": [
+          3,
+          60
+        ],
+        "binary_immediate_rewrites": 62,
+        "sync_epoch_cost_tau1s": 21.9289,
+        "covering_router_delsha_ok": true,
+        "covering_router_single_read_fn": 0,
+        "covering_router_single_read_fp": 0,
+        "covering_router_boundary_exact_ok": true,
+        "covering_router_true_hits_verified": 2340,
+        "packing_half_unique_bucket": true,
+        "packing_3d_icosahedron_warn": true,
+        "packing_e8_max_survivors": 241,
+        "elapsed_seconds": 0.663
+      },
+      "stage11d_fractional_cover_firewall_and_port_transport": {
+        "stage": "stage11d_fractional_cover_firewall_and_port_transport",
+        "status": "PASS",
+        "lanes_K": 10000,
+        "effective_dim_p": 64,
+        "mu": 0.17,
+        "single_checkpoint_rms_floor_pct": 96.55,
+        "single_checkpoint_mu_min": 1599.92,
+        "disjoint_10k_predicted_rms_pct": 0.9411,
+        "disjoint_10k_empirical_rms_pct": 0.9683,
+        "disjoint_10k_empirical_rms_16draws_vs_theta_pct": 0.9758,
+        "disjoint_10k_mu_min": 0.159992,
+        "collapse_guard_fail_closed": true,
+        "port_migration_dims": "3584->896",
+        "port_sum_max_diff": 1.8189894035458565e-12,
+        "port_gram_max_diff": 9.313225746154785e-10,
+        "port_xy_max_diff": 1.8189894035458565e-12,
+        "port_heldout_target_rms": 0.386529,
+        "d16384_integer_port_delsha_ok": true,
+        "elapsed_seconds": 1.746
+      },
+      "stage11e_compilation_feasibility_and_two_world_audit": {
+        "stage": "stage11e_compilation_feasibility_and_two_world_audit",
+        "status": "PASS",
+        "d04_low_rank_rms_pct": 0.7812,
+        "d04_low_rank_feasible_1pct": true,
+        "d04_striped_rms_pct": 44.7214,
+        "d04_striped_feasible_1pct": false,
+        "cone_eq_cold_served_watermark": true,
+        "served_view_survivor_count": 6,
+        "served_view_erased_keys_absent": true,
+        "eccentricity_finality_gate_ok": true,
+        "d08_additive_cube_passed": true,
+        "d08_three_switch_obstruction_caught": true,
+        "d08_six_state_additive_lift_exact": true,
+        "elapsed_seconds": 0.001
+      }
+    }
+  }
+}

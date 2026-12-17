@@ -1,0 +1,363 @@
+{
+  "canonical_payload_sha256": "7ee9453f0dce88675e6b6955e973d91a0ffeb20493c4051fae043000bceb0eb1",
+  "ed25519_public_key_hex": "d6f48eb02080e9abde3f792cb058f0d00a84d14f8498b91931cb1c1896e533e5",
+  "ed25519_signature_hex": "7d41a34bb2678162cb1329450b53343c9c66ca43607f0fb4527e55417d35d1720118bb6ba47096e838e70705917d0cb39ab7d2d6de09b77349cfa48c49bf380f",
+  "ed25519_verified_offline": true,
+  "payload": {
+    "all_stages_passed": true,
+    "engine_source_tree_sha256": "f3b28c815558a2ee72a49ad9fcdd44812a4dd61a728a23394ae3a4a2e3bdf0e4",
+    "epistemic_tag": "EMPIRICAL_ON_SILICON_A100",
+    "hardware": {
+      "compute_capability": [
+        8,
+        0
+      ],
+      "cuda": "13.0",
+      "gpu_name": "NVIDIA A100-SXM4-40GB",
+      "torch": "2.14.1+cu130",
+      "vram_gb": 39.52
+    },
+    "manifest_sha256": "8d954b5cb028a929cd8cf0ebeb50dcb69bce6b1a209e4233b4d533e4a1b4d493",
+    "peak_vram_gb": 0.142,
+    "schema": "jubilee_v4_core_gems_receipt_v1",
+    "stages": {
+      "stage1_orthogonal_robe": {
+        "elapsed_seconds": 0.456,
+        "gain_pp": 49.8438,
+        "honest_rank1_single_global_robe_max_acc": 75.0,
+        "hot_eq_cold_max_diff": 0.0,
+        "hot_eq_cold_sha_match": true,
+        "layer_meta": {
+          "hidden_size": 3584,
+          "load_seconds": 83.28,
+          "proj_rows": 32,
+          "rms_gamma_max": 0.58203,
+          "rms_gamma_mean": 0.28355,
+          "rms_gamma_min": -0.00132,
+          "rmsnorm_eps": 1e-06,
+          "rmsnorm_equivariance_note": "Unweighted RMSNorm commutes exactly with H_u in O(d); weighted diag(gamma) commutes when H_u sits after diag(gamma).",
+          "source": "Qwen/Qwen2.5-7B-Instruct"
+        },
+        "max_involution_err": 2.7755575615628914e-16,
+        "max_rmsnorm_equiv_err": 1.7763568394002505e-15,
+        "post_layer_control_mean_acc": 50.0,
+        "pre_layer_robe_mean_acc": 99.8438,
+        "seeds": [
+          {
+            "alias_gap_before": 7.771561172376096e-16,
+            "excise_max_diff": 0.0,
+            "involution_max_err": 2.220446049250313e-16,
+            "post_layer_control_acc": 50.0,
+            "pre_layer_robe_acc": 100.0,
+            "rmsnorm_equiv_max_err": 1.7763568394002505e-15,
+            "seed": 42
+          },
+          {
+            "alias_gap_before": 7.216449660063518e-16,
+            "excise_max_diff": 0.0,
+            "involution_max_err": 2.220446049250313e-16,
+            "post_layer_control_acc": 50.0,
+            "pre_layer_robe_acc": 100.0,
+            "rmsnorm_equiv_max_err": 1.7763568394002505e-15,
+            "seed": 101
+          },
+          {
+            "alias_gap_before": 8.881784197001252e-16,
+            "excise_max_diff": 0.0,
+            "involution_max_err": 2.220446049250313e-16,
+            "post_layer_control_acc": 50.0,
+            "pre_layer_robe_acc": 100.0,
+            "rmsnorm_equiv_max_err": 1.7763568394002505e-15,
+            "seed": 2026
+          },
+          {
+            "alias_gap_before": 8.881784197001252e-16,
+            "excise_max_diff": 0.0,
+            "involution_max_err": 2.7755575615628914e-16,
+            "post_layer_control_acc": 50.0,
+            "pre_layer_robe_acc": 100.0,
+            "rmsnorm_equiv_max_err": 1.3322676295501878e-15,
+            "seed": 7777
+          },
+          {
+            "alias_gap_before": 7.771561172376096e-16,
+            "excise_max_diff": 0.0,
+            "involution_max_err": 2.220446049250313e-16,
+            "post_layer_control_acc": 50.0,
+            "pre_layer_robe_acc": 99.2188,
+            "rmsnorm_equiv_max_err": 1.7763568394002505e-15,
+            "seed": 31415
+          }
+        ],
+        "stage": "stage1_orthogonal_robe",
+        "status": "PASS"
+      },
+      "stage2_shear_line_and_ctc": {
+        "bolt_dim": 16,
+        "elapsed_seconds": 0.481,
+        "hidden_dim": 256,
+        "inside_out_mean_recall": 100.0,
+        "mean_discovery_ms": 1.3497,
+        "num_skills_K": 128,
+        "passive_mean_recall": 0.0,
+        "seeds": [
+          {
+            "base_bolt_torque": 8.775,
+            "cayley_inverse_err": 1.1102230246251565e-16,
+            "cayley_isometry_err": 0.0,
+            "discovery_ms": 5.1308,
+            "explicit_two_kid_explosion_ratio": 25.25,
+            "hot_eq_cold_diff": 0.0,
+            "hot_eq_cold_sha_match": true,
+            "inside_out_top3_recall": 100.0,
+            "novikov_error_bound": 7.075464924091272e-13,
+            "novikov_residual_norm": 7.075464924091272e-13,
+            "passive_top3_recall": 0.0,
+            "seed": 42,
+            "team_bolt_torque": 0.6074,
+            "true_surface_max_cos": 0.0
+          },
+          {
+            "base_bolt_torque": 8.775,
+            "cayley_inverse_err": 2.220446049250313e-16,
+            "cayley_isometry_err": 0.0,
+            "discovery_ms": 0.3719,
+            "explicit_two_kid_explosion_ratio": 25.25,
+            "hot_eq_cold_diff": 0.0,
+            "hot_eq_cold_sha_match": true,
+            "inside_out_top3_recall": 100.0,
+            "novikov_error_bound": 7.075464924091272e-13,
+            "novikov_residual_norm": 7.075464924091272e-13,
+            "passive_top3_recall": 0.0,
+            "seed": 101,
+            "team_bolt_torque": 0.6074,
+            "true_surface_max_cos": 0.0
+          },
+          {
+            "base_bolt_torque": 8.775,
+            "cayley_inverse_err": 4.440892098500626e-16,
+            "cayley_isometry_err": 0.0,
+            "discovery_ms": 0.39,
+            "explicit_two_kid_explosion_ratio": 25.25,
+            "hot_eq_cold_diff": 0.0,
+            "hot_eq_cold_sha_match": true,
+            "inside_out_top3_recall": 100.0,
+            "novikov_error_bound": 7.075464924091272e-13,
+            "novikov_residual_norm": 7.075464924091272e-13,
+            "passive_top3_recall": 0.0,
+            "seed": 2026,
+            "team_bolt_torque": 0.6074,
+            "true_surface_max_cos": 0.0
+          },
+          {
+            "base_bolt_torque": 8.775,
+            "cayley_inverse_err": 4.718447854656915e-16,
+            "cayley_isometry_err": 0.0,
+            "discovery_ms": 0.4476,
+            "explicit_two_kid_explosion_ratio": 25.25,
+            "hot_eq_cold_diff": 0.0,
+            "hot_eq_cold_sha_match": true,
+            "inside_out_top3_recall": 100.0,
+            "novikov_error_bound": 7.075464924091272e-13,
+            "novikov_residual_norm": 7.075464924091272e-13,
+            "passive_top3_recall": 0.0,
+            "seed": 7777,
+            "team_bolt_torque": 0.6074,
+            "true_surface_max_cos": 0.0
+          },
+          {
+            "base_bolt_torque": 8.775,
+            "cayley_inverse_err": 2.220446049250313e-16,
+            "cayley_isometry_err": 1.7763568394002505e-15,
+            "discovery_ms": 0.408,
+            "explicit_two_kid_explosion_ratio": 25.25,
+            "hot_eq_cold_diff": 0.0,
+            "hot_eq_cold_sha_match": true,
+            "inside_out_top3_recall": 100.0,
+            "novikov_error_bound": 7.075464924091272e-13,
+            "novikov_residual_norm": 7.075464924091272e-13,
+            "passive_top3_recall": 0.0,
+            "seed": 31415,
+            "team_bolt_torque": 0.6074,
+            "true_surface_max_cos": 0.0
+          }
+        ],
+        "stage": "stage2_shear_line_and_ctc",
+        "status": "PASS"
+      },
+      "stage3_eth_causal_diamond_crmts": {
+        "elapsed_seconds": 0.858,
+        "exact_recovery_rate_pct": 100.0,
+        "hops_H": 5,
+        "mean_pruned_pct": 99.95,
+        "num_skills_K": 10000,
+        "seeds": [
+          {
+            "diamond_size": 5,
+            "exact_match": true,
+            "excision_hot_eq_cold": true,
+            "gpu_wave_diamond_size": 5,
+            "gpu_wave_ms": 69.631,
+            "greedy_control_hit": false,
+            "planted_chain": [
+              2090,
+              4005,
+              8877,
+              9103,
+              9296
+            ],
+            "pruned_pct": 99.95,
+            "recovered_chain": [
+              2090,
+              4005,
+              8877,
+              9103,
+              9296
+            ],
+            "seed": 42,
+            "solve_ms": 143.371
+          },
+          {
+            "diamond_size": 5,
+            "exact_match": true,
+            "excision_hot_eq_cold": true,
+            "gpu_wave_diamond_size": 5,
+            "gpu_wave_ms": 4.541,
+            "greedy_control_hit": false,
+            "planted_chain": [
+              3801,
+              4503,
+              4741,
+              7940,
+              8913
+            ],
+            "pruned_pct": 99.95,
+            "recovered_chain": [
+              3801,
+              4503,
+              4741,
+              7940,
+              8913
+            ],
+            "seed": 101,
+            "solve_ms": 17.854
+          },
+          {
+            "diamond_size": 5,
+            "exact_match": true,
+            "excision_hot_eq_cold": true,
+            "gpu_wave_diamond_size": 5,
+            "gpu_wave_ms": 3.819,
+            "greedy_control_hit": false,
+            "planted_chain": [
+              1004,
+              3062,
+              4901,
+              5141,
+              5819
+            ],
+            "pruned_pct": 99.95,
+            "recovered_chain": [
+              1004,
+              3062,
+              4901,
+              5141,
+              5819
+            ],
+            "seed": 2026,
+            "solve_ms": 15.517
+          },
+          {
+            "diamond_size": 5,
+            "exact_match": true,
+            "excision_hot_eq_cold": true,
+            "gpu_wave_diamond_size": 5,
+            "gpu_wave_ms": 3.791,
+            "greedy_control_hit": false,
+            "planted_chain": [
+              2924,
+              3066,
+              6752,
+              7967,
+              9754
+            ],
+            "pruned_pct": 99.95,
+            "recovered_chain": [
+              2924,
+              3066,
+              6752,
+              7967,
+              9754
+            ],
+            "seed": 7777,
+            "solve_ms": 15.698
+          },
+          {
+            "diamond_size": 5,
+            "exact_match": true,
+            "excision_hot_eq_cold": true,
+            "gpu_wave_diamond_size": 5,
+            "gpu_wave_ms": 3.961,
+            "greedy_control_hit": false,
+            "planted_chain": [
+              1880,
+              2843,
+              7138,
+              8311,
+              9336
+            ],
+            "pruned_pct": 99.95,
+            "recovered_chain": [
+              1880,
+              2843,
+              7138,
+              8311,
+              9336
+            ],
+            "seed": 31415,
+            "solve_ms": 15.912
+          }
+        ],
+        "stage": "stage3_eth_causal_diamond_crmts",
+        "status": "PASS",
+        "total_timelines": "1e20",
+        "turan_k444_quads_checked": 495,
+        "turan_k444_refuted_zero_4cliques": true
+      },
+      "stage4_active_sensing_and_silicon_gates": {
+        "active_hits": 7450,
+        "alias_alarms": 0,
+        "deletion_hot_cold_drifts": 0,
+        "elapsed_seconds": 41.558,
+        "exact_binomial_p_vs_envelope": 5.960464477539063e-08,
+        "exact_binomial_p_vs_passive": 5.960464477539063e-08,
+        "false_alarms": 0,
+        "gain_vs_envelope_pp": 18.5221,
+        "gain_vs_passive_pp": 18.5221,
+        "hindsight_envelope_hits": 5743,
+        "passive_hits": 5743,
+        "random_hits": 2856,
+        "regions": 24,
+        "silicon_gates": {
+          "v4_m21_bnb_dim1024_26bit_safe": true,
+          "v4_m21_bnb_dim521_25bit_collides": true,
+          "v4_m35_tile_graph_294_valid": true,
+          "v4_m40_fork20_120_schedule_mismatches": 0,
+          "v4_m49_brake_5tick_ok_6tick_reject": true
+        },
+        "stage": "stage4_active_sensing_and_silicon_gates",
+        "status": "PASS",
+        "template_source": "real_cifar100_24classes_within_class_8x8",
+        "total_events": 9216,
+        "unseen_admitted": "95/96",
+        "wins_vs_envelope": "24/24",
+        "wins_vs_passive": "24/24"
+      }
+    },
+    "total_elapsed_seconds": 131.365,
+    "version": "4.0.0"
+  },
+  "schema": "jubilee_v4_signed_envelope_v1",
+  "signature_scheme": "ed25519",
+  "signing_mode": "ENV_PROVIDED"
+}

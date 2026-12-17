@@ -1,0 +1,205 @@
+{
+  "canonical_payload_sha256": "3aaa960ac0da7d92b839919557e65eba5aa8ba94e629831a37c7abcec3b4cd02",
+  "ed25519_public_key_hex": "b3f9a1331d288909dc13c5654c6bd1c72015e52fa19dc42a278773cfb0f782a8",
+  "ed25519_signature_hex": "0fc0146d45b2cc8ee53c2f99a05c4d314943e823f302d58cae93cb1ccbf41d5a4b21942c5393d1be38d21be7e9955e7399e720e6f0a11f6ec029402b60900207",
+  "ed25519_verified_offline": true,
+  "payload": {
+    "all_stages_passed": true,
+    "engine_source_tree_sha256": "bfe3296cc831d4ee01cd0a8c4c79d81dd2ca009638679ea814834f82dade1858",
+    "epistemic_tag": "EMPIRICAL_ON_SILICON_A100",
+    "hardware": {
+      "compute_capability": [
+        8,
+        0
+      ],
+      "cuda": "13.0",
+      "gpu_name": "NVIDIA A100-SXM4-40GB",
+      "torch": "2.14.1+cu130",
+      "vram_gb": 39.52
+    },
+    "manifest_sha256": "0ad68983e4086f1e78db23461e9d9c31ae3355de5b0a05c210fd806ce872f2f4",
+    "peak_vram_gb": 14.699,
+    "schema": "jubilee_v5_horizon_receipt_v1",
+    "stages": {
+      "stage1_ssrs_pooled_transfer": {
+        "elapsed_seconds": 11.784,
+        "feature_meta": {
+          "elapsed_seconds": 10.005,
+          "feature_dim": 128,
+          "hidden_size": 896,
+          "n_domains": 15,
+          "n_test_per_domain": 64,
+          "n_train_per_domain": 36,
+          "source": "Qwen/Qwen2.5-0.5B"
+        },
+        "h1_exogenous_guard_ok": true,
+        "mean_iso_ridge_acc_pct": 45.73,
+        "mean_iso_sgd_bank_acc_pct": 46.94,
+        "mean_ssrs_pooled_lda_acc_pct": 54.75,
+        "mean_ssrs_pooled_ridge_acc_pct": 56.73,
+        "multisite_robe_active_diff": 1.211116,
+        "multisite_robe_lifo_pulloff_max_diff": 0.0,
+        "neg09_v2_exact_p": 1.0416012681536833e-27,
+        "neg09_v2_n01": 699,
+        "neg09_v2_n10": 1169,
+        "neg09_v2_verdict": "ACCEPT",
+        "neg_ctrl_mutable_sgd_drifts": "75/75",
+        "seeds": [
+          {
+            "iso_ridge_acc_pct": 48.85,
+            "iso_sgd_bank_acc_pct": 49.48,
+            "n_eval": 960,
+            "seed": 42,
+            "ssrs_pooled_lda_acc_pct": 58.02,
+            "ssrs_pooled_ridge_acc_pct": 59.48,
+            "ssrs_vs_iso_sgd_n01": 130,
+            "ssrs_vs_iso_sgd_n10": 226
+          },
+          {
+            "iso_ridge_acc_pct": 47.5,
+            "iso_sgd_bank_acc_pct": 48.75,
+            "n_eval": 960,
+            "seed": 101,
+            "ssrs_pooled_lda_acc_pct": 52.71,
+            "ssrs_pooled_ridge_acc_pct": 56.77,
+            "ssrs_vs_iso_sgd_n01": 130,
+            "ssrs_vs_iso_sgd_n10": 207
+          },
+          {
+            "iso_ridge_acc_pct": 42.08,
+            "iso_sgd_bank_acc_pct": 44.06,
+            "n_eval": 960,
+            "seed": 2026,
+            "ssrs_pooled_lda_acc_pct": 52.08,
+            "ssrs_pooled_ridge_acc_pct": 55.31,
+            "ssrs_vs_iso_sgd_n01": 152,
+            "ssrs_vs_iso_sgd_n10": 260
+          },
+          {
+            "iso_ridge_acc_pct": 45.0,
+            "iso_sgd_bank_acc_pct": 45.94,
+            "n_eval": 960,
+            "seed": 7777,
+            "ssrs_pooled_lda_acc_pct": 56.77,
+            "ssrs_pooled_ridge_acc_pct": 56.25,
+            "ssrs_vs_iso_sgd_n01": 140,
+            "ssrs_vs_iso_sgd_n10": 239
+          },
+          {
+            "iso_ridge_acc_pct": 45.21,
+            "iso_sgd_bank_acc_pct": 46.46,
+            "n_eval": 960,
+            "seed": 31415,
+            "ssrs_pooled_lda_acc_pct": 54.17,
+            "ssrs_pooled_ridge_acc_pct": 55.83,
+            "ssrs_vs_iso_sgd_n01": 147,
+            "ssrs_vs_iso_sgd_n10": 237
+          }
+        ],
+        "ssrs_delsha_mismatches": 0,
+        "ssrs_gain_vs_iso_ridge_pp": 11.0,
+        "ssrs_gain_vs_iso_sgd_pp": 9.79,
+        "ssrs_weight_max_diff": 0.0,
+        "stage": "stage1_ssrs_pooled_transfer",
+        "status": "PASS",
+        "sticky_cstar_blocks_ok": true,
+        "total_tenant_excisions": 75
+      },
+      "stage2_kc2_softmax_trust_region": {
+        "b0_low_conf_abstain_ok": true,
+        "certified_descent_soundness_pct": 100.0,
+        "certified_descent_steps": 232,
+        "elapsed_seconds": 0.406,
+        "model_source": "Qwen/Qwen2.5-7B-Instruct",
+        "num_skills_K": 50,
+        "paired_evals": 250,
+        "solo_anchor_acc_pct": 100.0,
+        "stage": "stage2_kc2_softmax_trust_region",
+        "status": "PASS",
+        "support_atom_full_pairs": 1225,
+        "support_atom_hot_eq_cold": true,
+        "support_atom_posting_checks": 325,
+        "third_order_m10_false_accepts": 0,
+        "trust_region_attribution": "NO_INTERFERENCE",
+        "trust_region_composed_acc_pct": 100.0,
+        "trust_region_drop_vs_solo_pp": 0.0,
+        "unguarded_attribution": "INTERFERENCE",
+        "unguarded_k50_sum_acc_pct": 41.2
+      },
+      "stage3_bitemporal_paraphrase_ood": {
+        "aba_publication_fence_ok": true,
+        "bitemporal_church_rosser_eq": true,
+        "bitemporal_conflict_surfaced": true,
+        "bitemporal_rollback_hot_eq_cold": true,
+        "bitemporal_rollback_v2_restored": "10/10",
+        "bitemporal_stale_bleeds": 0,
+        "conformal_tau": 0.568139,
+        "drift_monitor_alarm_step": 14,
+        "drift_monitor_null_alarmed": false,
+        "elapsed_seconds": 0.041,
+        "explicit_ood_admitted": "0/64",
+        "explicit_ood_cp95_ub_pct": 4.57,
+        "id_conformal_admit_pct": 100.0,
+        "le_cam_floor_eps010": 55,
+        "measured_eta_aliasing_rate_pct": 0.0,
+        "model_source": "Qwen/Qwen2.5-7B-Instruct",
+        "paraphrase_centroid_baseline_acc_pct": 92.5,
+        "paraphrase_coset_invariance_err": 5.551115123125783e-17,
+        "paraphrase_quotient_acc_pct": 100.0,
+        "safety_veto_blocked": true,
+        "stage": "stage3_bitemporal_paraphrase_ood",
+        "status": "PASS",
+        "subtle_ood_admitted": "0/20"
+      },
+      "stage4_rl_stiefel_safety_and_witness": {
+        "cayley_stiefel_sweep": {
+          "elapsed_seconds": 8.13,
+          "measured_eps_step": 1.2604054688836186e-07,
+          "polar_calls": 143,
+          "reorthonormalized_final_drift_1m": 1.5854092225708882e-06,
+          "reorthonormalized_peak_drift_1m": 1.998901461774949e-05,
+          "total_sequential_steps": 1000000,
+          "unprojected_drift_1m": 0.0008609850774519145,
+          "v5_m26_reorth_period_bracket": [
+            7919,
+            7927
+          ],
+          "within_tol_1e3": true
+        },
+        "elapsed_seconds": 9.403,
+        "elias_fano_capacity_and_fail_closed": [
+          12,
+          true
+        ],
+        "exec_witness_max_wire_bytes": 37,
+        "exec_witness_t1_t3_ok": true,
+        "farey_29_464_ok": true,
+        "groupsort2_norm_err": 3.552713678800501e-15,
+        "m49_brake_max_abs_after_10": 2,
+        "m49_m14_ledger_exact": true,
+        "m49_m14_pulses_tested": 100000,
+        "m49_m14_wall_breaches": 0,
+        "merkle_1024_ok": true,
+        "merkle_1024_proof_len": 10,
+        "noisy_blackwell_301_125_ok": true,
+        "one_byte_sleep_1024ctx_ok": true,
+        "online_gain_shrunk_bounds": [
+          4,
+          4
+        ],
+        "paired_relu_dead_pairs_pct": 0.0,
+        "paired_relu_decode_err": 0.0,
+        "q20_latch_ok": true,
+        "rne_cross_binade_false_accepts": 0,
+        "stage": "stage4_rl_stiefel_safety_and_witness",
+        "status": "PASS",
+        "std_relu_dead_neurons_pct": 100.0
+      }
+    },
+    "total_elapsed_seconds": 34.982,
+    "version": "5.0.0"
+  },
+  "schema": "jubilee_v5_signed_envelope_v1",
+  "signature_scheme": "ed25519",
+  "signing_mode": "ENV_PROVIDED"
+}

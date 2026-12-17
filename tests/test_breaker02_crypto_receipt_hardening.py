@@ -96,8 +96,8 @@ class TestBreaker02CryptoReceiptHardening(unittest.TestCase):
         )
 
         # public_key_fingerprint boundary collision MUST be impossible
-        rc_a = RootCredential(root_id="foo:bar", secret_key=b"baz")
-        rc_b = RootCredential(root_id="foo", secret_key=b"bar:baz")
+        rc_a = RootCredential(root_id="foo:bar", secret_key=b"baz" + b"0123456789abcdef0123456789abc")
+        rc_b = RootCredential(root_id="foo", secret_key=b"bar:baz" + b"0123456789abcdef012345678")
         self.assertNotEqual(rc_a.public_key_fingerprint(), rc_b.public_key_fingerprint())
 
         # Cross-protocol separation MUST hold
@@ -353,7 +353,8 @@ class TestBreaker02CryptoReceiptHardening(unittest.TestCase):
         self.assertLessEqual(len(meter.proposer_counts), 11)
 
         # Exact parity on idx_acc == idx_fut tie between outcomes() and bernoulli()
-        a_tie = 2.0 / 3.0
+        # (Use a_tie = 0.75 so 1 + lam = 1.5 > 1 / a_tie = 1.333... under strict conservative Ville rounding!)
+        a_tie = 0.75
         r_out = run_sequential_eprocess_outcomes(lambda s: 1, alpha=a_tie, max_draws=10, lam=0.5, futility_wealth=1.5)
         r_ber = run_sequential_eprocess_bernoulli(1.0, alpha=a_tie, max_draws=10, rng=np.random.default_rng(0), lam=0.5, futility_wealth=1.5)
         self.assertEqual(r_out, r_ber)

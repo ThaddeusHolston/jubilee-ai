@@ -46,6 +46,12 @@ BASE_IMAGE = (
 app = modal.App("jubilee-v1-wave2-live-silicon")
 HF_CACHE_VOLUME_NAME = os.environ.get("JUBILEE_MODAL_HF_CACHE_VOL", "jubilee-ai-hf-cache")
 hf_cache_vol = modal.Volume.from_name(HF_CACHE_VOLUME_NAME, create_if_missing=True)
+_FORWARDED_ENV_KEYS = ("JUBILEE_WAVE2_ROOT_SEED", "HF_TOKEN")
+_FORWARDED_SECRETS = (
+    [modal.Secret.from_dict({k: os.environ[k] for k in _FORWARDED_ENV_KEYS if os.environ.get(k)})]
+    if any(os.environ.get(k) for k in _FORWARDED_ENV_KEYS)
+    else []
+)
 
 # EXACT same layer definition as run_pass5_modal.py & run_wave1_modal.py -> instant Modal image cache hit!
 image = modal.Image.from_registry(BASE_IMAGE).run_commands(
@@ -83,8 +89,13 @@ def _build_bundle_tar_gz() -> Tuple[bytes, str, List[str]]:
             raise FileNotFoundError(f"Missing required Wave 2 file: {local_p}")
 
     file_map: List[Tuple[Path, str]] = []
-    for p in sorted(src_pkg.glob("*.py")):
-        file_map.append((p, f"src/jubilee_ai/{p.name}"))
+    for p in sorted(src_pkg.rglob("*"), key=lambda x: x.relative_to(src_pkg).as_posix()):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(src_pkg)
+        if "__pycache__" in rel.parts or p.suffix in (".pyc", ".pyo"):
+            continue
+        file_map.append((p, f"src/jubilee_ai/{rel.as_posix()}"))
     file_map.extend(required_files)
 
     with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=6) as tf:
@@ -163,7 +174,8 @@ def _execute_wave2_in_container(
         log_lines: List[str] = []
         timed_out = False
         try:
-            assert proc.stdout is not None
+            if proc.stdout is None:
+                raise RuntimeError("wave2 subprocess stdout pipe unavailable")
             for line in proc.stdout:
                 print(f"[wave2] {line}", end="", flush=True)
                 log_lines.append(line)
@@ -205,6 +217,7 @@ def _execute_wave2_in_container(
     cpu=(4, 8),
     memory=(32768, 49152),
     volumes={"/cache/hf": hf_cache_vol},
+    secrets=_FORWARDED_SECRETS,
     timeout=3600,
     startup_timeout=300,
     retries=0,
@@ -220,6 +233,7 @@ def run_wave2_a100(bundle_bytes: bytes, expected_sha256: str, cli_args: List[str
     cpu=(4, 8),
     memory=(24576, 32768),
     volumes={"/cache/hf": hf_cache_vol},
+    secrets=_FORWARDED_SECRETS,
     timeout=3600,
     startup_timeout=300,
     retries=0,
@@ -235,6 +249,12 @@ def main(
     stages: str = "track1,track3,track4,clbench,maxwell_sr47",
     seed: int = 42,
 ) -> None:
+    if not os.environ.get("JUBILEE_WAVE2_ROOT_SEED"):
+        print(
+            "[LOCAL] WARNING: JUBILEE_WAVE2_ROOT_SEED is not set; v2.1 live GPU receipt audit will fail-closed "
+            "(NEG_02_DEV_SIGNING_KEY_MODE_FORBIDDEN). Set JUBILEE_WAVE2_ROOT_SEED in your shell before running.",
+            flush=True,
+        )
     bundle_bytes, bundle_sha, packed = _build_bundle_tar_gz()
     print(
         f"[LOCAL] Packed {len(packed)} files ({len(bundle_bytes) / 1024.0:.1f} KiB) | sha256={bundle_sha[:16]}...",
@@ -252,8 +272,20 @@ def main(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     saved_paths: List[str] = []
+    out_dir_resolved = out_dir.resolve()
     for fname, content in sorted(res.get("artifacts", {}).items()):
-        dst = out_dir / fname
+        if (
+            not isinstance(fname, str)
+            or "/" in fname
+            or "\\" in fname
+            or "\x00" in fname
+            or Path(fname).name != fname
+            or not fname.endswith(".json")
+        ):
+            raise ValueError(f"Unsafe artifact filename returned by worker: {fname!r}")
+        dst = (out_dir_resolved / fname).resolve()
+        if dst.parent != out_dir_resolved:
+            raise ValueError(f"Artifact path escaped out_dir: {fname!r}")
         dst.write_text(content, encoding="utf-8")
         saved_paths.append(dst.relative_to(REPO_ROOT).as_posix())
 

@@ -9,7 +9,7 @@
 Read `AGENTS.md` above as the canonical engineering contract. When working in this repository with Claude Code, apply these workflow disciplines:
 
 ### 1. Read Before Editing (Large-Module Context Efficiency)
-- Several core modules are large (`hf_wrapper.py` ~206 KB, `data_plane.py` ~175 KB, `router.py` ~130 KB, `silicon.py` ~115 KB). Use targeted symbol search / line-range reads instead of loading entire files unnecessarily.
+- Several core modules are large (`hf_wrapper.py` ~450 KB, `data_plane.py` ~375 KB, `silicon.py` ~250 KB, `router.py` ~230 KB, `audit_ledger.py` ~160 KB). Use targeted symbol search / line-range reads instead of loading entire files unnecessarily.
 - Always check `src/jubilee_ai/__init__.py` (`__all__`) whenever adding, renaming, or removing a public class or function.
 - Never import `torch`, `transformers`, `triton`, or `pynvml` at module top level in `src/jubilee_ai/` — keep core imports 100% pure NumPy + stdlib.
 
@@ -20,17 +20,17 @@ Read `AGENTS.md` above as the canonical engineering contract. When working in th
    - `data_plane.py` → `tests.test_exact_composition`, `tests.test_track3_non_orthogonal_composition`, `tests.test_lemma_c_plus`, `tests.test_track4_lifelong_10k_sleep100`
    - `hf_wrapper.py` → `tests.test_ours_g_track1`, `tests.test_end_to_end_lifecycle`, `tests.test_track4_lifelong_10k_sleep100`
    - `audit_ledger.py` / security changes → `tests.test_adversarial_redteam_hardening`, `tests.test_breaker12_empirical_and_receipt_fixes`, `tests.test_hot_eq_cold_contracts`
-2. **Full gate before finishing:** Run `python -B -m unittest discover -s tests -v` (`151` tests across 24 modules: `149` pure-NumPy + `2` optional PyTorch) and verify `0` failures and `0` regressions.
-3. **Receipt regression check:** Whenever modifying `audit_silicon_receipt` or `audit_signed_receipt_envelope`, re-verify the self-test suite and BOTH post-hardening single-shot live A100 receipts exit `0` (`verdict = ACCEPT`):
+2. **Full gate before finishing:** Run `python -O -B -m unittest discover -s tests -v` (`299` tests across `51` modules) and verify `0` failures and `0` regressions.
+3. **Receipt regression check:** Whenever modifying `audit_silicon_receipt` or `audit_signed_receipt_envelope`, re-verify the self-test suite and archived `v2.1.0` A100 Wave 4 & Wave 3 Ed25519 receipts exit `0` (`verdict = ACCEPT`, zero `--allow-dev-signing-mode`; pass `--verify-kernel-sha` ONLY when the audited receipt matches the current `engine_source_tree_sha256`):
    ```bash
    PYTHONPATH=src python -m jubilee_ai.cli audit
-   PYTHONPATH=src python -m jubilee_ai.cli audit --receipt benchmarks/wave1_outputs/wave1_receipt.json --manifest benchmarks/wave1_outputs/wave1_manifest.json --require-live-gpu --require-complete-stages --verify-kernel-sha
-   PYTHONPATH=src python -m jubilee_ai.cli audit --receipt benchmarks/wave2_outputs/wave2_receipt.json --manifest benchmarks/wave2_outputs/wave2_manifest.json --require-live-gpu --require-complete-stages --verify-kernel-sha
+   PYTHONPATH=src python -m jubilee_ai.cli audit --receipt benchmarks/wave4_v2_outputs/wave4_v2_receipt.json --manifest benchmarks/wave4_v2_outputs/wave4_v2_manifest.json --public-key-hex 0fa7c895559e59384757ec236ac7231ede189ae2e1a7571b4eb3cbd5716e7ae1 --require-live-gpu --require-complete-stages --require-kill-bars-passed
+   PYTHONPATH=src python -m jubilee_ai.cli audit --receipt benchmarks/wave3_v2_outputs/wave3_v2_receipt.json --manifest benchmarks/wave3_v2_outputs/wave3_v2_manifest.json --public-key-hex 245ee62403e989556adf38f293a96bf34a009d2e50367503e2a95e1c18620dbd --require-live-gpu --require-complete-stages --require-kill-bars-passed
    ```
 
 ### 3. Lean 4.36.0 Proof Discipline
 - Treat `-DwarningAsError=true` as mandatory on every `.lean` edit.
-- Keep `lean/MaxwellUnificationKernel.lean`, `lean/JubileeV1Capstone.lean`, `lean/OursGDeepGenerativeVerified.lean`, `lean/SR47SiliconCertification.lean`, `lean/JubileeAlgebraicArmor.lean`, and `lean/JubileeUnificationM1M5.lean` **100% pure `Init`** (zero Mathlib imports) so any contributor can kernel-verify them with a single `lean -DwarningAsError=true <file>` call.
+- Keep all 150 zero-Mathlib standalone modules (149 pure `Init` + 1 `Std`: `lean/OptimalOwnRouteBayesVerified.lean`) **zero-Mathlib** so any contributor can kernel-verify them with a single `lean -DwarningAsError=true <file>` call (`11,179` public / `11,814` total canonical across `271` modules; `11,295` public / `11,930` total combined across `275` repo `.lean` files).
 - Never introduce `sorry`, `admit`, custom `axiom`, `native_decide`, `implemented_by`, `unsafe`, or `partial` in any `.lean` file. Always audit `#print axioms` after edits.
 - When proving a new master theorem, verify non-vacuity by constructing an explicit concrete witness instantiation.
 
@@ -38,4 +38,4 @@ Read `AGENTS.md` above as the canonical engineering contract. When working in th
 - **No Unsolicited Network / GPU Runs:** Never launch Modal/cloud GPU runs, download models, or install packages without explicit user approval.
 - **No Speculative Claims:** Report exact measured numbers from tool output only. If a live GPU / multi-GPU metric has not been executed on current code, label it `[UNMEASURED - ABSTAIN]`.
 - **No Secrets or Local Machine Paths:** Never write absolute user paths (`C:\Users\...`), API keys, or tokens into tracked files, tests, or receipts.
-- **Preserve Legal & Personal Notices:** Keep `LICENSE` strictly MIT with the Biblica NIV exclusion intact, and preserve the `Acknowledgments` and `Scripture Copyright & License Exclusion` sections of `README.md` verbatim.
+- **Preserve Legal & Personal Notices:** Keep `LICENSE` + `NOTICE` strictly Apache-2.0 with the Biblica NIV exclusion intact, and preserve the `Acknowledgments` and `Scripture Copyright & License Exclusion` sections of `README.md` verbatim.
