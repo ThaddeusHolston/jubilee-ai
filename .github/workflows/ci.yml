@@ -94,8 +94,9 @@ jobs:
           python -m venv "$SMOKE_TMP/wheel-venv"
           "$SMOKE_TMP/wheel-venv/bin/python" -m pip install --upgrade pip
           "$SMOKE_TMP/wheel-venv/bin/python" -m pip install dist/jubilee_ai-*.whl "tomli>=2.0.1; python_version < '3.11'"
+          EXPECTED_VER="$(python -c 'import re; q = chr(34); print(re.search(rf"^version\s*=\s*{q}([^{q}]+){q}", open("pyproject.toml", encoding="utf-8").read(), re.M).group(1))')"
           # Confirm wheel resolves from site-packages (NOT shadowed by src/) and excludes cathedral_cl (safe under -O!)
-          "$SMOKE_TMP/wheel-venv/bin/python" -O -c "import importlib.util, jubilee_ai; (None if jubilee_ai.__version__ == '9.0.0' else (_ for _ in ()).throw(SystemExit(f'bad version: {jubilee_ai.__version__}'))); (None if 'site-packages' in str(jubilee_ai.__file__) else (_ for _ in ()).throw(SystemExit(f'not site-packages: {jubilee_ai.__file__}'))); (None if importlib.util.find_spec('cathedral_cl') is None else (_ for _ in ()).throw(SystemExit('cathedral_cl shim must not pollute PyPI wheel')))"
+          "$SMOKE_TMP/wheel-venv/bin/python" -O -c "import importlib.util, sys, jubilee_ai; expected = sys.argv[1]; (None if jubilee_ai.__version__ == expected else (_ for _ in ()).throw(SystemExit(f'bad version: {jubilee_ai.__version__} != {expected}'))); (None if 'site-packages' in str(jubilee_ai.__file__) else (_ for _ in ()).throw(SystemExit(f'not site-packages: {jubilee_ai.__file__}'))); (None if importlib.util.find_spec('cathedral_cl') is None else (_ for _ in ()).throw(SystemExit('cathedral_cl shim must not pollute PyPI wheel')))" "$EXPECTED_VER"
           "$SMOKE_TMP/wheel-venv/bin/jubilee" verify --seed 42 --out "$SMOKE_TMP/wheel_verify.json" --manifest-out "$SMOKE_TMP/wheel_manifest.json"
           JUBILEE_CI_VERIFY_SEED="jubilee_ai_verify_42" "$SMOKE_TMP/wheel-venv/bin/jubilee-ai" audit --receipt "$SMOKE_TMP/wheel_verify.json" --manifest "$SMOKE_TMP/wheel_manifest.json" --root-seed-env JUBILEE_CI_VERIFY_SEED --require-signature
           "$SMOKE_TMP/wheel-venv/bin/jubilee" audit
