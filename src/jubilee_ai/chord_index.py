@@ -21,12 +21,18 @@ Zero `assert` statements (`python -O -B` safe). Pure NumPy + stdlib runtime.
 from __future__ import annotations
 
 import bisect
+import ctypes
 import hashlib
 import math
+import os
+import shutil
 import struct
+import subprocess
+import tempfile
 import threading
 from collections import Counter
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
@@ -142,8 +148,9 @@ def quantize_q15(v: Any, dim: Optional[int] = None) -> np.ndarray:
                     y = (float(S) / math.sqrt(norm2_f)) * scaled
                     abs_y = np.abs(y)
                     rounded_abs = np.rint(abs_y)
+                    half_tol = 0.499999 if a.size <= 4096 else 0.49999
                     if (
-                        float(np.abs(abs_y - rounded_abs).max()) <= 0.499
+                        float(np.abs(abs_y - rounded_abs).max()) <= half_tol
                         and float(rounded_abs.max()) <= float(S)
                     ):
                         res = np.copysign(rounded_abs, af).astype(np.int16)
@@ -198,8 +205,9 @@ def _quantize_q15_batch(vecs: np.ndarray, dim: int) -> np.ndarray:
         y = scaled * inv_norm[:, None]
         abs_y = np.abs(y)
         rounded_abs = np.rint(abs_y)
+        half_tol = 0.499999 if dim <= 4096 else 0.49999
         safe = (
-            (np.abs(abs_y - rounded_abs).max(axis=1) <= 0.499)
+            (np.abs(abs_y - rounded_abs).max(axis=1) <= half_tol)
             & (rounded_abs.max(axis=1) <= float(S))
         )
         ok_pos = np.flatnonzero(safe)
@@ -318,6 +326,241 @@ def hi8_chord_bound(
         + (math.isqrt(int(eq2) * int(h2x)) << shift_x)
         + math.isqrt(int(q2) * int(ex2))
     )
+
+
+def _isqrt_ceil_u64(n: int) -> int:
+    if n <= 0:
+        return 0
+    r = math.isqrt(n)
+    return r if r * r == n else r + 1
+
+
+def _isqrt_ceil_u64_vec(arr_u64: np.ndarray) -> np.ndarray:
+    """Exact integer ceil(sqrt(n)) for uint64/int64 vector (bit-identical to C99 & CUDA)."""
+    a = np.asarray(arr_u64, dtype=np.int64)
+    r = np.floor(np.sqrt(a.astype(np.float64))).astype(np.int64)
+    r = np.maximum(0, r)
+    while True:
+        over = (r * r) > a
+        if not bool(np.any(over)):
+            break
+        r = np.where(over, r - 1, r)
+    while True:
+        under = ((r + 1) * (r + 1)) <= a
+        if not bool(np.any(under)):
+            break
+        r = np.where(under, r + 1, r)
+    exact_sq = (r * r) == a
+    out = np.where(exact_sq, r, r + 1)
+    return out.astype(np.uint32)
+
+
+_NATIVE_CHORD_CACHE: Dict[str, Optional[ctypes.CDLL]] = {}
+_NATIVE_CHORD_LOCK = threading.Lock()
+
+
+def load_native_chord_lib(compiler: Optional[str] = None) -> Optional[ctypes.CDLL]:
+    """Optionally compile and cache ``csrc/jubilee_chord.c`` for bare-metal C99 ``int8`` hi8 scanning.
+
+    Returns ``None`` cleanly when no C99 compiler is available so pure-NumPy offline mode
+    always works with zero external dependencies.
+    """
+    cache_key = compiler or "__auto__"
+    with _NATIVE_CHORD_LOCK:
+        if cache_key in _NATIVE_CHORD_CACHE:
+            return _NATIVE_CHORD_CACHE[cache_key]
+
+        c_src = Path(__file__).resolve().parent / "csrc" / "jubilee_chord.c"
+        if not c_src.is_file():
+            _NATIVE_CHORD_CACHE[cache_key] = None
+            return None
+
+        cc_candidates: List[str] = []
+        if compiler:
+            cc_candidates.append(compiler)
+        else:
+            for name in ("clang", "gcc", "cc"):
+                found = shutil.which(name)
+                if found:
+                    cc_candidates.append(found)
+            elan_clang = (
+                Path.home()
+                / ".elan"
+                / "toolchains"
+                / "leanprover--lean4---v4.36.0"
+                / "bin"
+                / ("clang.exe" if os.name == "nt" else "clang")
+            )
+            if elan_clang.is_file():
+                cc_candidates.append(str(elan_clang))
+
+        if not cc_candidates:
+            _NATIVE_CHORD_CACHE[cache_key] = None
+            return None
+
+        suffix = ".dll" if os.name == "nt" else ".so"
+        src_hash = hashlib.sha256(c_src.read_bytes()).hexdigest()[:16]
+        out_dir = Path(tempfile.gettempdir()) / "jubilee_ai_native_cache"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        lib_path = out_dir / f"jubilee_chord_{src_hash}_{os.getpid()}{suffix}"
+
+        compiled = False
+        for cc in cc_candidates:
+            for extra_flags in (["-march=native", "-fopenmp"], ["-march=native"], []):
+                cmd = [cc, "-std=c99", "-O3", *extra_flags, "-shared"]
+                if os.name != "nt":
+                    cmd.append("-fPIC")
+                cmd.extend([str(c_src), "-o", str(lib_path)])
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+                except OSError:
+                    continue
+                if proc.returncode == 0 and lib_path.is_file():
+                    compiled = True
+                    break
+            if compiled:
+                break
+
+        if not compiled:
+            _NATIVE_CHORD_CACHE[cache_key] = None
+            return None
+
+        try:
+            lib = ctypes.CDLL(str(lib_path))
+            p = ctypes.c_void_p
+            u32 = ctypes.c_uint32
+            i64 = ctypes.c_int64
+            lib.chord_omp_max_threads.argtypes = []
+            lib.chord_omp_max_threads.restype = ctypes.c_int
+            lib.chord_pack_hi8_adaptive.argtypes = [p, u32, u32, p, p, p, p]
+            lib.chord_pack_hi8_adaptive.restype = ctypes.c_int
+            lib.chord_scan_hi8_adaptive.argtypes = [p, p, p, p, p, p, u32, u32, u32, i64, p, p, p]
+            lib.chord_scan_hi8_adaptive.restype = ctypes.c_int
+            lib.chord_pack_hi4_adaptive.argtypes = [p, u32, u32, p, p, p, p]
+            lib.chord_pack_hi4_adaptive.restype = ctypes.c_int
+            lib.chord_scan_hi4_hi8_cascade.argtypes = [
+                p, p, p, p, p, p, p, p, p, p, u32, u32, u32, i64, p, p, p, p,
+            ]
+            lib.chord_scan_hi4_hi8_cascade.restype = ctypes.c_int
+            lib.chord_ghost_calibrate_exact_c99.argtypes = [
+                p, p, p, p, p, p, p, p, p, u32, u32, p, p,
+            ]
+            lib.chord_ghost_calibrate_exact_c99.restype = ctypes.c_int
+        except (OSError, AttributeError):
+            _NATIVE_CHORD_CACHE[cache_key] = None
+            return None
+
+        _NATIVE_CHORD_CACHE[cache_key] = lib
+        return lib
+
+
+def pack_hi4_adaptive_per_row(
+    mat_i16: np.ndarray,
+    native_lib: Optional[ctypes.CDLL] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Pack Q15 ``int16`` matrix ``(N, d)`` into 0.5 byte/dim offset-8 ``hi4`` nibbles.
+
+    Uses per-vector shift ``s4 in {9, 10, 11, 12, 13}`` keeping ``h4 in [-7, +7]`` (nibble
+    ``h4 + 8 in [1, 15]``). Bit-identical between pure NumPy and C99 ``chord_pack_hi4_adaptive``.
+    """
+    arr = np.ascontiguousarray(mat_i16, dtype=np.int16)
+    n, d = arr.shape
+    d_bytes = (d + 1) >> 1
+    if n == 0:
+        return (
+            np.empty((0, d_bytes), dtype=np.uint8),
+            np.empty(0, dtype=np.uint8),
+            np.empty(0, dtype=np.uint32),
+            np.empty(0, dtype=np.uint32),
+        )
+    if native_lib is not None:
+        h4 = np.empty((n, d_bytes), dtype=np.uint8)
+        s4 = np.empty(n, dtype=np.uint8)
+        sq_h4 = np.empty(n, dtype=np.uint32)
+        sq_e4 = np.empty(n, dtype=np.uint32)
+        rc = native_lib.chord_pack_hi4_adaptive(
+            arr.ctypes.data, int(n), int(d),
+            h4.ctypes.data, s4.ctypes.data, sq_h4.ctypes.data, sq_e4.ctypes.data,
+        )
+        if rc == 0:
+            return h4, s4, sq_h4, sq_e4
+
+    m32 = arr.astype(np.int32)
+    mabs = np.abs(m32).max(axis=1)
+    s4 = np.full(n, 13, dtype=np.uint8)
+    s4 = np.where(((mabs + 2048) >> 12) <= 7, 12, s4).astype(np.uint8)
+    s4 = np.where(((mabs + 1024) >> 11) <= 7, 11, s4).astype(np.uint8)
+    s4 = np.where(((mabs + 512) >> 10) <= 7, 10, s4).astype(np.uint8)
+    s4 = np.where(((mabs + 256) >> 9) <= 7, 9, s4).astype(np.uint8)
+
+    s_col = s4.astype(np.int32)[:, None]
+    half_col = 1 << (s_col - 1)
+    q4 = np.clip((m32 + half_col) >> s_col, -7, 7)
+    rem = m32 - (q4 << s_col)
+    q64 = q4.astype(np.int64)
+    r64 = rem.astype(np.int64)
+    h2 = np.einsum("ij,ij->i", q64, q64)
+    e2 = np.einsum("ij,ij->i", r64, r64)
+
+    nibs = (q4 + 8).astype(np.uint8)
+    if d & 1:
+        pad = np.full((n, 1), 8, dtype=np.uint8)
+        nibs = np.concatenate([nibs, pad], axis=1)
+    h4 = (nibs[:, 0::2] | (nibs[:, 1::2] << 4)).astype(np.uint8)
+    return h4, s4, _isqrt_ceil_u64_vec(h2), _isqrt_ceil_u64_vec(e2)
+
+
+def _pack_hi8_adaptive_per_row(
+    mat_i16: np.ndarray,
+    native_lib: Optional[ctypes.CDLL] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Pack Q15 ``int16`` matrix ``(N, d)`` using per-vector shift ``s_i in {5, 6, 7, 8}``.
+
+    Returns ``(hi8_i8, shifts_u8, sq_h2_u32, sq_e2_u32)``, bit-identical between pure
+    NumPy and C99 ``chord_pack_hi8_adaptive``.
+    """
+    arr = np.ascontiguousarray(mat_i16, dtype=np.int16)
+    n, d = arr.shape
+    if n == 0:
+        return (
+            np.empty((0, d), dtype=np.int8),
+            np.empty(0, dtype=np.uint8),
+            np.empty(0, dtype=np.uint32),
+            np.empty(0, dtype=np.uint32),
+        )
+    if native_lib is not None:
+        h8 = np.empty((n, d), dtype=np.int8)
+        shifts = np.empty(n, dtype=np.uint8)
+        sq_h2 = np.empty(n, dtype=np.uint32)
+        sq_e2 = np.empty(n, dtype=np.uint32)
+        rc = native_lib.chord_pack_hi8_adaptive(
+            arr.ctypes.data,
+            int(n),
+            int(d),
+            h8.ctypes.data,
+            shifts.ctypes.data,
+            sq_h2.ctypes.data,
+            sq_e2.ctypes.data,
+        )
+        if rc == 0:
+            return h8, shifts, sq_h2, sq_e2
+
+    m32 = arr.astype(np.int32)
+    mabs = np.abs(m32).max(axis=1)
+    shifts = np.full(n, 8, dtype=np.uint8)
+    shifts = np.where(((mabs + 64) >> 7) <= 127, 7, shifts).astype(np.uint8)
+    shifts = np.where(((mabs + 32) >> 6) <= 127, 6, shifts).astype(np.uint8)
+    shifts = np.where(((mabs + 16) >> 5) <= 127, 5, shifts).astype(np.uint8)
+
+    s_col = shifts.astype(np.int32)[:, None]
+    half_col = 1 << (s_col - 1)
+    h8 = np.clip((m32 + half_col) >> s_col, -127, 127).astype(np.int8)
+    rem = m32 - (h8.astype(np.int32) << s_col)
+    h64 = h8.astype(np.int64)
+    r64 = rem.astype(np.int64)
+    h2 = np.einsum("ij,ij->i", h64, h64)
+    e2 = np.einsum("ij,ij->i", r64, r64)
+    return h8, shifts, _isqrt_ceil_u64_vec(h2), _isqrt_ceil_u64_vec(e2)
 
 
 def _pick_hi8_shift(mat_i16: np.ndarray) -> int:
@@ -1098,11 +1341,11 @@ class _CellSlab:
     tail_i16: Optional[np.ndarray] = None
     tail_r2: Optional[np.ndarray] = None
     sqrt_tail_r2: Optional[np.ndarray] = None
-    hi8_shift: int = 8
+    hi8_i8: Optional[np.ndarray] = None
+    hi8_shifts: Optional[np.ndarray] = None
+    hi8_sq_h2: Optional[np.ndarray] = None
+    hi8_sq_e2: Optional[np.ndarray] = None
     hi8_f32: Optional[np.ndarray] = None
-    hi8_e2: Optional[np.ndarray] = None
-    hi8_sqrt_e2: Optional[np.ndarray] = None
-    hi8_sqrt_h2: Optional[np.ndarray] = None
 
 
 def _merge_block_scores(
@@ -1172,6 +1415,7 @@ class FixedAnchorChordIndex:
         n_blocks: int = 1,
         prefix_dim: Optional[int] = None,
         use_hi8_filter: bool = False,
+        use_native_c99: Optional[bool] = None,
     ) -> None:
         if type(dim) is not int or not 1 <= dim <= MAX_DIM:
             raise ValueError("dim must be int in [1, 65536]")
@@ -1181,6 +1425,8 @@ class FixedAnchorChordIndex:
             raise ValueError("poles_prequantized must be bool")
         if type(use_hi8_filter) is not bool:
             raise ValueError("use_hi8_filter must be bool")
+        if use_native_c99 is not None and type(use_native_c99) is not bool:
+            raise ValueError("use_native_c99 must be bool or None")
         if prefix_dim is not None and (type(prefix_dim) is not int or not 1 <= prefix_dim < dim):
             raise ValueError(f"prefix_dim must be int in [1, {dim - 1}] or None")
 
@@ -1190,6 +1436,11 @@ class FixedAnchorChordIndex:
         self._block_slices: Tuple[Tuple[int, int], ...] = _make_block_slices(dim, n_blocks)
         self._prefix_dim: Optional[int] = prefix_dim
         self._use_hi8_filter: bool = use_hi8_filter
+        self._native_lib: Optional[ctypes.CDLL] = (
+            load_native_chord_lib()
+            if (use_hi8_filter and use_native_c99 is not False)
+            else None
+        )
 
         if basis is not None:
             b_arr = np.asarray(basis, dtype=np.float64)
@@ -1389,21 +1640,27 @@ class FixedAnchorChordIndex:
             cell_head_hi = None
             cell_max_tail_r2 = 0
 
-        if self._use_hi8_filter and self.dim <= 1024:
-            hi8_shift, h8, e2_arr, h2_arr = _pack_hi8_matrix(vecs)
-            hi8_f32: Optional[np.ndarray] = np.ascontiguousarray(h8, dtype=np.float32)
-            hi8_f32.setflags(write=False)
-            e2_arr.setflags(write=False)
-            hi8_sqrt_e2: Optional[np.ndarray] = np.sqrt(e2_arr.astype(np.float64))
-            hi8_sqrt_e2.setflags(write=False)
-            hi8_sqrt_h2: Optional[np.ndarray] = np.sqrt(h2_arr.astype(np.float64))
-            hi8_sqrt_h2.setflags(write=False)
+        if self._use_hi8_filter:
+            h8, hi8_shifts, hi8_sq_h2, hi8_sq_e2 = _pack_hi8_adaptive_per_row(vecs, self._native_lib)
+            h8.setflags(write=False)
+            hi8_shifts.setflags(write=False)
+            hi8_sq_h2.setflags(write=False)
+            hi8_sq_e2.setflags(write=False)
+            if self._native_lib is None and self.dim <= 1024:
+                hi8_f32: Optional[np.ndarray] = np.ascontiguousarray(h8, dtype=np.float32)
+                hi8_f32.setflags(write=False)
+            else:
+                hi8_f32 = None
+            hi8_i8: Optional[np.ndarray] = h8
+            hi8_sh_opt: Optional[np.ndarray] = hi8_shifts
+            hi8_h2_opt: Optional[np.ndarray] = hi8_sq_h2
+            hi8_e2_opt: Optional[np.ndarray] = hi8_sq_e2
         else:
-            hi8_shift = 8
+            hi8_i8 = None
+            hi8_sh_opt = None
+            hi8_h2_opt = None
+            hi8_e2_opt = None
             hi8_f32 = None
-            e2_arr = None
-            hi8_sqrt_e2 = None
-            hi8_sqrt_h2 = None
 
         bsz = self._block_size
         blocks: List[_SlabBlock] = []
@@ -1471,11 +1728,11 @@ class FixedAnchorChordIndex:
             tail_i16=tail_i16,
             tail_r2=tail_r2_arr,
             sqrt_tail_r2=sqrt_tail_arr,
-            hi8_shift=hi8_shift,
+            hi8_i8=hi8_i8,
+            hi8_shifts=hi8_sh_opt,
+            hi8_sq_h2=hi8_h2_opt,
+            hi8_sq_e2=hi8_e2_opt,
             hi8_f32=hi8_f32,
-            hi8_e2=e2_arr,
-            hi8_sqrt_e2=hi8_sqrt_e2,
-            hi8_sqrt_h2=hi8_sqrt_h2,
         )
         self._cell_dirty[cell_id] = False
 
@@ -1740,19 +1997,20 @@ class FixedAnchorChordIndex:
             q_tail_r2 = 0
             sqrt_q_tail_r2 = 0.0
 
-        use_hi8 = self._use_hi8_filter and self.dim <= 1024
+        use_hi8 = self._use_hi8_filter and (self._native_lib is not None or self.dim <= 1024)
         if use_hi8:
-            q_hi8_shift, q_h8_arr, q_e2_arr, _ = _pack_hi8_matrix(q[None, :])
-            q_hi8_f32: Optional[np.ndarray] = q_h8_arr[0].astype(np.float32)
-            q_hi8_eq2 = int(q_e2_arr[0])
-            sqrt_q_hi8_eq2 = math.sqrt(float(q_hi8_eq2))
-            sqrt_q2 = math.sqrt(float(q2))
+            q_h8_arr, q_sh_arr, _, q_sq_e2_arr = _pack_hi8_adaptive_per_row(q[None, :], self._native_lib)
+            q_hi8_shift = int(q_sh_arr[0])
+            q_hi8_f32: Optional[np.ndarray] = (
+                q_h8_arr[0].astype(np.float32) if self._native_lib is None else None
+            )
+            q_sq_eq = int(q_sq_e2_arr[0])
+            q_sq_q2 = _isqrt_ceil_u64(q2)
         else:
             q_hi8_shift = 8
             q_hi8_f32 = None
-            q_hi8_eq2 = 0
-            sqrt_q_hi8_eq2 = 0.0
-            sqrt_q2 = 0.0
+            q_sq_eq = 0
+            q_sq_q2 = 0
 
         with self._lock, self.cstar._lock:
             self._sync_cstar_locked()
@@ -1854,26 +2112,23 @@ class FixedAnchorChordIndex:
                 _merge_block_scores(top, top_k, head_sc + tail_sc_all, slab.sids, start)
                 return
 
-            # Fast Path B: Exact 0-ULP Shift-Adaptive hi8 Sub-Vector Pruning (works even on isotropic!)
+            # Fast Path B: Exact 0-ULP Per-Vector Shift-Adaptive hi8 Sub-Vector Pruning
             if (
                 use_hi8
                 and slab.hi8_f32 is not None
-                and slab.hi8_sqrt_e2 is not None
-                and slab.hi8_sqrt_h2 is not None
+                and slab.hi8_shifts is not None
+                and slab.hi8_sq_h2 is not None
+                and slab.hi8_sq_e2 is not None
                 and q_hi8_f32 is not None
                 and len(top) == top_k
             ):
                 tau = -top[-1][0]
-                sx = slab.hi8_shift
+                sx_v = slab.hi8_shifts[start:stop].astype(np.int64)
                 coarse = np.rint(slab.hi8_f32[start:stop] @ q_hi8_f32).astype(np.int64)
                 stats["hi8_dots_computed"] += m
-                b1 = (
-                    (np.floor(sqrt_q_hi8_eq2 * slab.hi8_sqrt_h2[start:stop]).astype(np.int64) + 2) << sx
-                    if q_hi8_eq2 > 0
-                    else np.zeros(m, dtype=np.int64)
-                )
-                b2 = np.floor(sqrt_q2 * slab.hi8_sqrt_e2[start:stop]).astype(np.int64) + 2
-                ub_vec = (coarse << (sx + q_hi8_shift)) + b1 + b2
+                b1 = (q_sq_eq * slab.hi8_sq_h2[start:stop].astype(np.int64)) << sx_v
+                b2 = q_sq_q2 * slab.hi8_sq_e2[start:stop].astype(np.int64)
+                ub_vec = (coarse << (sx_v + q_hi8_shift)) + b1 + b2
                 cand_local = np.flatnonzero(ub_vec >= tau)
                 n_cand = int(cand_local.size)
                 stats["vectors_pruned_subvec"] += m - n_cand
@@ -1898,29 +2153,59 @@ class FixedAnchorChordIndex:
             _merge_block_scores(top, top_k, scores, slab.sids, start)
 
         def _score_whole_slab_hi8(slab: _CellSlab) -> bool:
-            """Score an entire cell slab in ONE contiguous float32 0-ULP hi8 SGEMV!"""
-            if (
-                not use_hi8
-                or slab.hi8_f32 is None
-                or slab.hi8_sqrt_e2 is None
-                or slab.hi8_sqrt_h2 is None
-                or q_hi8_f32 is None
-                or len(top) < top_k
-            ):
+            """Score an entire cell slab via bare-metal C99 int8 or contiguous float32 hi8 SGEMV."""
+            if not use_hi8 or slab.hi8_shifts is None or slab.hi8_sq_h2 is None or slab.hi8_sq_e2 is None:
                 return False
             m = len(slab.sids)
+
+            # Bare-metal C99 int8 x int8 -> int32 kernel (1 byte/dim, zero float32 widening, auto-tightening heap!)
+            if self._native_lib is not None and slab.hi8_i8 is not None:
+                keep_buf = np.empty(m, dtype=np.uint8)
+                score_buf = np.empty(m, dtype=np.int64)
+                refined_out = ctypes.c_uint32(0)
+                init_floor = -top[-1][0] if len(top) == top_k else -(1 << 60)
+                c_topk = top_k if top_k <= 256 else 0
+                rc = self._native_lib.chord_scan_hi8_adaptive(
+                    slab.hi8_i8.ctypes.data,
+                    slab.hi8_shifts.ctypes.data,
+                    slab.hi8_sq_h2.ctypes.data,
+                    slab.hi8_sq_e2.ctypes.data,
+                    slab.vectors_i16.ctypes.data,
+                    q.ctypes.data,
+                    int(m),
+                    int(self.dim),
+                    int(c_topk),
+                    int(init_floor),
+                    keep_buf.ctypes.data,
+                    score_buf.ctypes.data,
+                    ctypes.byref(refined_out),
+                )
+                if rc == 0:
+                    n_ref = int(refined_out.value)
+                    stats["hi8_dots_computed"] += m
+                    stats["blocks_probed"] += len(slab.blocks)
+                    stats["dots_computed"] += n_ref
+                    stats["vectors_pruned_subvec"] += m - n_ref
+                    kept_idx = np.flatnonzero(keep_buf)
+                    for loc_i in kept_idx.tolist():
+                        entry = (-int(score_buf[loc_i]), slab.sids[loc_i])
+                        if len(top) < top_k:
+                            bisect.insort(top, entry)
+                        elif entry < top[-1]:
+                            bisect.insort(top, entry)
+                            top.pop()
+                    return True
+
+            if slab.hi8_f32 is None or q_hi8_f32 is None or len(top) < top_k:
+                return False
             tau = -top[-1][0]
-            sx = slab.hi8_shift
+            sx_v = slab.hi8_shifts.astype(np.int64)
             coarse = np.rint(slab.hi8_f32 @ q_hi8_f32).astype(np.int64)
             stats["hi8_dots_computed"] += m
             stats["blocks_probed"] += len(slab.blocks)
-            b1 = (
-                (np.floor(sqrt_q_hi8_eq2 * slab.hi8_sqrt_h2).astype(np.int64) + 2) << sx
-                if q_hi8_eq2 > 0
-                else np.zeros(m, dtype=np.int64)
-            )
-            b2 = np.floor(sqrt_q2 * slab.hi8_sqrt_e2).astype(np.int64) + 2
-            ub_vec = (coarse << (sx + q_hi8_shift)) + b1 + b2
+            b1 = (q_sq_eq * slab.hi8_sq_h2.astype(np.int64)) << sx_v
+            b2 = q_sq_q2 * slab.hi8_sq_e2.astype(np.int64)
+            ub_vec = (coarse << (sx_v + q_hi8_shift)) + b1 + b2
             cand_local = np.flatnonzero(ub_vec >= tau)
             n_cand = int(cand_local.size)
             stats["vectors_pruned_subvec"] += m - n_cand
@@ -1979,7 +2264,7 @@ class FixedAnchorChordIndex:
                 # When hi8 is active and prefix-tail is not tighter, run 1 contiguous slab SGEMV!
                 if (
                     use_hi8
-                    and len(top) == top_k
+                    and (self._native_lib is not None or len(top) == top_k)
                     and not (pdim is not None and q_tail_r2 * 4 <= q2 and slab.max_tail_r2 * 4 <= slab.max_r2)
                     and _score_whole_slab_hi8(slab)
                 ):
@@ -2042,7 +2327,7 @@ class FixedAnchorChordIndex:
                 stats["cells_probed"] += 1
                 if (
                     use_hi8
-                    and len(top) == top_k
+                    and (self._native_lib is not None or len(top) == top_k)
                     and not (pdim is not None and q_tail_r2 * 4 <= q2 and slab.max_tail_r2 * 4 <= slab.max_r2)
                     and _score_whole_slab_hi8(slab)
                 ):
@@ -2156,6 +2441,8 @@ __all__ = [
     "block_chord_bound",
     "prefix_tail_bound",
     "hi8_chord_bound",
+    "load_native_chord_lib",
+    "pack_hi4_adaptive_per_row",
     "make_epoch0_poles",
     "make_epoch0_public_basis",
     "ChordHybridMemory",

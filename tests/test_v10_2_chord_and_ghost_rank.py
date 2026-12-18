@@ -1044,6 +1044,314 @@ class TestV1021SubspaceBlockAndHi8Chord(unittest.TestCase):
             hi8_pruned += st["vectors_pruned_subvec"]
         self.assertGreater(hi8_pruned, 0)
 
+    def test_c99_vs_numpy_adaptive_hi8_bit_exact_parity_and_flat_scan(self):
+        rng = np.random.default_rng(20261219)
+        py_rng = random.Random(20261219)
+        dim = 128
+        n_docs = 640
+        # Mix isotropic unit-sphere rows (sx=5/6) with spiky outlier rows (sx=7/8) and exact duplicates (ties!)
+        vecs = rng.normal(size=(n_docs, dim))
+        vecs[0] = np.zeros(dim)
+        vecs[0, 0] = 1.0  # extreme spike -> sx=8
+        vecs[1] = np.zeros(dim)
+        vecs[1, 0] = 0.7
+        vecs[1, 1] = 0.7  # sx=8
+        vecs[2] = vecs[10].copy()  # exact score tie test
+        vecs[3] = vecs[10].copy()  # 3-way tie test
+        sids = [f"v{i:04d}" for i in range(n_docs)]
+
+        qmat = np.stack([ch.quantize_q15(v, dim) for v in vecs], axis=0)
+        lib = ch.load_native_chord_lib()
+        np_h8, np_sh, np_sqh, np_sqe = ch._pack_hi8_adaptive_per_row(qmat, native_lib=None)
+        # Verify mixed per-row shifts actually span both tight (<=6) and spiky (8) rows
+        self.assertIn(8, set(int(x) for x in np_sh))
+        self.assertTrue(any(int(x) <= 6 for x in np_sh))
+
+        if lib is not None:
+            c_h8, c_sh, c_sqh, c_sqe = ch._pack_hi8_adaptive_per_row(qmat, native_lib=lib)
+            np.testing.assert_array_equal(c_h8, np_h8)
+            np.testing.assert_array_equal(c_sh, np_sh)
+            np.testing.assert_array_equal(c_sqh, np_sqh)
+            np.testing.assert_array_equal(c_sqe, np_sqe)
+
+        items = {sids[i]: vecs[i] for i in range(n_docs)}
+        for n_poles in (1, 16):
+            idx_c99 = ch.FixedAnchorChordIndex(
+                dim, n_poles=n_poles, seed=11, use_hi8_filter=True, use_native_c99=True, block_size=64
+            )
+            idx_np = ch.FixedAnchorChordIndex(
+                dim, n_poles=n_poles, seed=11, use_hi8_filter=True, use_native_c99=False, block_size=64
+            )
+            self.assertTrue(all(idx_c99.enroll_batch(sids, vecs)))
+            self.assertTrue(all(idx_np.enroll_batch(sids, vecs)))
+            self.assertEqual(idx_c99.canonical_digest(), idx_np.canonical_digest())
+
+            total_pruned_c = 0
+            total_pruned_np = 0
+            for qi in range(25):
+                q = vecs[qi] + (0.0 if qi in (0, 2, 10) else 0.35 * rng.normal(size=dim))
+                gold = self._brute_force_rotated(items, q, dim, None, top_k=10)
+                got_c, st_c = idx_c99.retrieve_with_stats(q, top_k=10, exact=True)
+                got_np, st_np = idx_np.retrieve_with_stats(q, top_k=10, exact=True)
+                self.assertEqual(got_c, gold)
+                self.assertEqual(got_np, gold)
+                total_pruned_c += st_c["vectors_pruned_subvec"]
+                total_pruned_np += st_np["vectors_pruned_subvec"]
+            self.assertGreater(total_pruned_c, 0)
+            self.assertGreater(total_pruned_np, 0)
+
+            # Hot == Cold across 5 random k! permutations after 160 excisions on C99 adaptive hi8
+            for s in sids[:160]:
+                self.assertTrue(idx_c99.hot_excise(s))
+            surv_pairs = [(sids[i], vecs[i]) for i in range(160, n_docs)]
+            hot_dig = idx_c99.canonical_digest()
+            q_probe = vecs[175] + 0.2 * rng.normal(size=dim)
+            hot_res = idx_c99.retrieve(q_probe, top_k=10, exact=True)
+            for _ in range(5):
+                perm = list(surv_pairs)
+                py_rng.shuffle(perm)
+                cold = ch.FixedAnchorChordIndex(
+                    dim, n_poles=n_poles, seed=11, use_hi8_filter=True, use_native_c99=True, block_size=64
+                )
+                self.assertTrue(all(cold.enroll_batch([x[0] for x in perm], np.stack([x[1] for x in perm]))))
+                self.assertEqual(cold.canonical_digest(), hot_dig)
+                self.assertEqual(cold.retrieve(q_probe, top_k=10, exact=True), hot_res)
+
+    def test_ghost_rank_possessive_multi_entity_and_strict_contrast_prompt(self):
+        # Possessive stripping (ASCII apostrophe and curly apostrophe)
+        self.assertEqual(gr.extract_prose_subject("What is George Rankin's occupation?"), "George Rankin")
+        self.assertEqual(gr.extract_prose_subject("What is George Rankin’s occupation?"), "George Rankin")
+        self.assertEqual(
+            gr.extract_prose_subject("Who was the author of Pride and Prejudice?"),
+            "Pride and Prejudice",
+        )
+        # Multi-entity extraction (ranked longest-first, deduplicated)
+        ents = gr.extract_prose_subjects(
+            "Did Marie Curie collaborate with Pierre Curie during research?",
+            max_subjects=2,
+        )
+        self.assertEqual(ents, ("Pierre Curie", "Marie Curie"))
+        # Strict entity contrast prompt formatting
+        prompt = gr.format_value_blind_reader_prompt(
+            "What is George Rankin's occupation?",
+            [
+                "The occupation of George Rankin is [VALUE].",
+                "The occupation of George Washington is [VALUE].",
+                "The occupation of Marie Curie is [VALUE].",
+            ],
+            strict_entity_contrast=True,
+        )
+        self.assertIn("BOTH the exact entity/organization name", prompt)
+        self.assertIn("differs even by one modifier word", prompt)
+        self.assertIn("A: The occupation of George Rankin is [VALUE].", prompt)
+        self.assertIn("Reply ONLY with a single letter: A, B, C, or N.", prompt)
+        # Legacy lighter prompt formatting + fail-closed arity guard
+        prompt_lite = gr.format_value_blind_reader_prompt(
+            "What is George Rankin's occupation?",
+            (
+                "The occupation of George Rankin is [VALUE].",
+                "The occupation of George Washington is [VALUE].",
+                "The occupation of Marie Curie is [VALUE].",
+            ),
+            strict_entity_contrast=False,
+        )
+        self.assertNotIn("differs even by one modifier word", prompt_lite)
+        self.assertIn("Reply ONLY with A, B, C, or N (None).", prompt_lite)
+        with self.assertRaises(ValueError):
+            gr.format_value_blind_reader_prompt("Q?", ("only one",))
+
+    def test_v103_hi4_hi8_cascade_c99_parity_and_exact_top_k(self):
+        rng = np.random.default_rng(1032026)
+        dim = 128
+        n_docs = 512
+        vecs = rng.standard_normal((n_docs, dim)).astype(np.float32)
+        vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+        vecs[0] = np.zeros(dim, dtype=np.float32)
+        vecs[0, 0] = 1.0  # s4=13 spike
+        vecs[1] = vecs[10].copy()  # tie test
+        qmat = ch._quantize_q15_batch(vecs, dim)
+
+        lib = ch.load_native_chord_lib()
+        np_h4, np_s4, np_qh4, np_qe4 = ch.pack_hi4_adaptive_per_row(qmat, native_lib=None)
+        self.assertEqual(np_h4.shape, (n_docs, dim // 2))
+        self.assertIn(13, set(int(x) for x in np_s4))
+        self.assertTrue(any(int(x) <= 10 for x in np_s4))
+
+        if lib is not None:
+            c_h4, c_s4, c_qh4, c_qe4 = ch.pack_hi4_adaptive_per_row(qmat, native_lib=lib)
+            np.testing.assert_array_equal(c_h4, np_h4)
+            np.testing.assert_array_equal(c_s4, np_s4)
+            np.testing.assert_array_equal(c_qh4, np_qh4)
+            np.testing.assert_array_equal(c_qe4, np_qe4)
+
+            c_h8, c_s8, c_qh8, c_qe8 = ch._pack_hi8_adaptive_per_row(qmat, native_lib=lib)
+            keep = np.empty(n_docs, dtype=np.uint8)
+            score = np.empty(n_docs, dtype=np.int64)
+            s1_c = ctypes.c_uint32(0)
+            s2_c = ctypes.c_uint32(0)
+            qmat_f64 = qmat.astype(np.float64)
+            s1_pruned_total = 0
+            s2_pruned_total = 0
+            for qi in range(15):
+                q = ch.quantize_q15(vecs[qi] + 0.35 * rng.standard_normal(dim), dim)
+                q_c = np.ascontiguousarray(q, dtype=np.int16)
+                rc = lib.chord_scan_hi4_hi8_cascade(
+                    c_h4.ctypes.data, c_s4.ctypes.data, c_qh4.ctypes.data, c_qe4.ctypes.data,
+                    c_h8.ctypes.data, c_s8.ctypes.data, c_qh8.ctypes.data, c_qe8.ctypes.data,
+                    np.ascontiguousarray(qmat, dtype=np.int16).ctypes.data, q_c.ctypes.data,
+                    n_docs, dim, 10, -(1 << 60),
+                    keep.ctypes.data, score.ctypes.data, ctypes.byref(s1_c), ctypes.byref(s2_c),
+                )
+                self.assertEqual(rc, 0)
+                hits = np.flatnonzero(keep)
+                got = sorted([(-int(score[i]), int(i)) for i in hits])[:10]
+                gold_sc = np.rint(qmat_f64 @ q.astype(np.float64)).astype(np.int64)
+                gold = sorted([(-int(gold_sc[i]), i) for i in range(n_docs)])[:10]
+                self.assertEqual(got, gold)
+                s1_pruned_total += n_docs - int(s1_c.value)
+                s2_pruned_total += n_docs - int(s2_c.value)
+            self.assertGreater(s1_pruned_total, 0)
+            self.assertGreater(s2_pruned_total, s1_pruned_total)
+
+    def test_v103_native_c99_splice_bit_exact_parity_with_python(self):
+        import hashlib
+        import secrets
+        from jubilee_ai import splice_radix as sr
+        from jubilee_ai._ed25519 import ed25519_public_key
+
+        lib = sr.load_native_splice_lib()
+        if lib is None:
+            self.skipTest("No C99 compiler available")
+
+        cfg_d = hashlib.sha256(b"v103-splice-parity-cfg").digest()
+        cfg_l = sr.splice_tree_config(cfg_d, b"L")
+        n = 400
+        keys_int = [sr.splice_key(f"rec_{i:04d}") for i in range(n)]
+        keys_b = np.frombuffer(b"".join(sr.splice_key_bytes(k) for k in keys_int), dtype=np.uint8).reshape(n, 32)
+        vals_b = np.frombuffer(
+            b"".join(hashlib.sha256(f"val_{i}".encode()).digest() for i in range(n)),
+            dtype=np.uint8,
+        ).reshape(n, 32)
+
+        py_tips = [sr.splice_tip(keys_int[i], vals_b[i].tobytes(), i) for i in range(n)]
+        py_tree = sr.splice_cold(py_tips)
+        c_tree = sr.NativeSpliceTree.from_kv_arrays(keys_b, vals_b, extra_nodes=256, native_lib=lib)
+
+        self.assertEqual(c_tree.count, n)
+        self.assertEqual(c_tree.root(cfg_l), sr.splice_root(cfg_l, py_tree))
+
+        # Bit-identical wire proofs (both present and absent keys!)
+        for probe_k in (keys_int[0], keys_int[17], keys_int[399], sr.splice_key("never_enrolled")):
+            p_py = sr.splice_prove(py_tree, probe_k)
+            p_c = c_tree.prove(probe_k)
+            self.assertEqual(p_c, p_py)
+            is_in = probe_k in keys_int
+            val_exp = vals_b[keys_int.index(probe_k)].tobytes() if is_in else None
+            self.assertTrue(c_tree.verify(cfg_l, c_tree.root(cfg_l), probe_k, val_exp, p_c))
+            self.assertTrue(sr.splice_verify(cfg_l, sr.splice_root(cfg_l, py_tree), probe_k, val_exp, p_c))
+
+        # Dual-tree native Ed25519 deletion proof verified by pure-Python verifier!
+        seed32 = secrets.token_bytes(32)
+        pub32 = ed25519_public_key(seed32)
+        dead_c = sr.NativeSpliceTree(capacity_nodes=256, native_lib=lib)
+        for seq_i in range(1, 16):
+            env = sr.build_dual_tree_deletion_proof_native(
+                config_digest=cfg_d,
+                seq=seq_i,
+                live_tree=c_tree,
+                dead_tree=dead_c,
+                key_bytes32=keys_b[seq_i - 1].tobytes(),
+                seed32=seed32,
+                public_key=pub32,
+            )
+            self.assertTrue(
+                sr.verify_dual_tree_deletion_proof(
+                    env.to_bytes(), public_key=pub32, expected_config_digest=cfg_d, expected_seq=seq_i
+                )
+            )
+            # 1-bit tamper fails closed
+            bad = bytearray(env.to_bytes())
+            bad[40] ^= 1
+            self.assertFalse(sr.verify_dual_tree_deletion_proof(bytes(bad), public_key=pub32))
+
+        # Batch delete next 100 keys -> Hot == Cold bit-identical to pure-Python splice_cold!
+        del_n = c_tree.delete_batch(keys_b[15:115])
+        self.assertEqual(del_n, 100)
+        self.assertEqual(c_tree.count, n - 115)
+        py_cold_surv = sr.splice_cold(list(reversed(py_tips[115:])))
+        self.assertEqual(c_tree.root(cfg_l), sr.splice_root(cfg_l, py_cold_surv))
+
+    def test_v103_chord_ghost_calibration_exact_oracle_and_universal_chat_reader(self):
+        rng = np.random.default_rng(10399)
+        n, d = 64, 64
+        docs = np.stack([
+            np.stack([ch.quantize_q15(rng.standard_normal(d), d), ch.quantize_q15(rng.standard_normal(d), d)], axis=0)
+            for _ in range(n)
+        ], axis=0)
+        probes = docs.copy()
+        # Inject deliberate exact duplicates/ties to exercise the exact tie-breaking fallback too!
+        docs[1] = docs[0].copy()
+        docs[2] = docs[0].copy()
+        probes[3] = docs[0].copy()
+        bias = rng.integers(0, 50_000_000, size=n, dtype=np.int64)
+
+        # Independent O(N^2) scalar oracle
+        gold_g = np.zeros(n, dtype=np.int64)
+        for i in range(n):
+            vals = []
+            for j in range(n):
+                if j == i:
+                    continue
+                s0 = ch.dot_q15(probes[i, 0], docs[j, 0])
+                s1 = ch.dot_q15(probes[i, 1], docs[j, 1])
+                adj = min(s0, s1) - int(bias[j])
+                if adj > 0:
+                    vals.append(adj)
+            singles = [v for v in vals if vals.count(v) == 1]
+            gold_g[i] = max(singles) if singles else 0
+
+        g_np, _ = gr.calibrate_ghost_scores_chord(docs, probes, bias, native_lib=None)
+        np.testing.assert_array_equal(g_np, gold_g)
+        lib = ch.load_native_chord_lib()
+        if lib is not None:
+            g_c, ref_cnt = gr.calibrate_ghost_scores_chord(docs, probes, bias, native_lib=lib)
+            np.testing.assert_array_equal(g_c, gold_g)
+            self.assertLess(ref_cnt, n * (n - 1))
+
+        # Unicode + title subject extraction checks
+        self.assertEqual(gr.extract_prose_subject("What is Leona Detiège's occupation?"), "Leona Detiège")
+        self.assertEqual(gr.extract_prose_subject("Who was the screenwriter for Star Trek: First Contact?"), "Star Trek: First Contact")
+        self.assertEqual(gr.extract_prose_subject("Who is the author of The Story of the Daughters of Quchan?"), "The Story of the Daughters of Quchan")
+        self.assertEqual(gr.extract_prose_subject("What sport does Exeter City F.C. play?"), "Exeter City F.C.")
+
+        # Universal chat messages + auto-calibrated abstention bias centering BOTH biased-positive & biased-negative LLMs!
+        msgs = gr.format_value_blind_reader_messages("Q?", ("A", "B", "C"))
+        self.assertEqual(len(msgs), 2)
+        self.assertEqual(msgs[0]["role"], "system")
+        self.assertEqual(msgs[1]["role"], "user")
+
+        def make_biased_sim(raw_offset: float):
+            def sim(q: str, cands: tuple[str, str, str]):
+                subj = gr.extract_prose_subject(q).lower()
+                # Check if exact subject appears in candidate AND question predicate roughly overlaps
+                hits = [subj and (subj in c.lower()) and ("parking fee" not in q.lower()) for c in cands]
+                sA = (5.0 if hits[0] else 0.0) + raw_offset
+                sB = (5.0 if hits[1] else 0.0) + raw_offset
+                sC = (5.0 if hits[2] else 0.0) + raw_offset
+                return (sA, sB, sC, 0.0)
+            return sim
+
+        # Both an overly eager (+4.0) Llama-like model and overly shy (-4.0) Qwen-like model self-calibrate to 100%!
+        for raw_off in (+4.0, -4.0, 0.0):
+            reader = gr.CalibratedValueBlindReader(make_biased_sim(raw_off))
+            self.assertEqual(
+                reader("Who leads Cetus Orbit Station?", ("Vela Orbit Station is [VALUE].", "Cetus Orbit Station is [VALUE].", "Draco Orbit Station is [VALUE].")),
+                1,
+            )
+            self.assertIsNone(
+                reader("Who leads Southern Orbit Station?", ("Vela Orbit Station is [VALUE].", "Cetus Orbit Station is [VALUE].", "Draco Orbit Station is [VALUE].")),
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

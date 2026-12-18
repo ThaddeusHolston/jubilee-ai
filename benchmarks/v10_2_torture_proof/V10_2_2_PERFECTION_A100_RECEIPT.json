@@ -1,0 +1,234 @@
+{
+  "payload": {
+    "benchmark": "jubilee_v10_2_2_perfection_a100_proof",
+    "jubilee_ai_version": "10.2.1",
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "pytorch": "2.6.0+cu124",
+    "numpy": "2.2.2",
+    "elapsed_s": 278.96,
+    "act_a_100k_bge_m3_c99_and_cuda_dp4a": {
+      "n_docs": 100000,
+      "dim": 1024,
+      "n_queries": 50,
+      "per_vector_shift_histogram_100k": {
+        "5": 0,
+        "6": 6575,
+        "7": 93425,
+        "8": 0
+      },
+      "pack_100k_c99_ms": 116.18,
+      "baselines": {
+        "cpu_flat_exact_f64_p50_ms": 54.646,
+        "cpu_flat_q7_f32_p50_ms": 26.19,
+        "gpu_a100_torch_fp32_mv_p50_ms": 0.441
+      },
+      "c99_single_slab_exact_hi8": {
+        "enroll_s": 4.69,
+        "p50_ms": 17.434,
+        "p95_ms": 25.025,
+        "mean_full_dots": 6123.5,
+        "pct_pruned": 93.876,
+        "effective_dim_ops_pct": 31.123,
+        "exact_vs_bruteforce_mismatches": "0/50",
+        "speedup_vs_cpu_flat_f64": 3.13
+      },
+      "c99_128_pole_exact_hi8": {
+        "enroll_s": 5.15,
+        "p50_ms": 20.088,
+        "p95_ms": 27.948,
+        "mean_full_dots": 5899.4,
+        "pct_pruned": 94.101,
+        "effective_dim_ops_pct": 30.899,
+        "exact_vs_bruteforce_mismatches": "0/50",
+        "gdpr_20k_hot_excise_ms": 62.97,
+        "sticky_cstar_blocked": "20000/20000",
+        "post_del_80k_leaked_deleted": 0
+      },
+      "cuda_a100_dp4a_exact_hi8": {
+        "p50_ms": 0.986,
+        "p95_ms": 1.144,
+        "mean_refined_rows": 1559.0,
+        "pct_pruned": 98.441,
+        "exact_vs_bruteforce_mismatches": "0/50",
+        "speedup_vs_cpu_flat_f64": 55.4,
+        "speedup_vs_gpu_fp32_mv": 0.45
+      },
+      "hot_eq_cold_5_perms": "5/5"
+    },
+    "act_b_1m_scale_cuda_c99_and_splice_200k_gdpr": {
+      "n_docs": 1000000,
+      "dim": 1024,
+      "gen_quant_pack_1m_s": 40.31,
+      "cuda_1m_upload_ms": 512.92,
+      "gpu_a100_torch_fp32_mv_1m_p50_ms": 2.566,
+      "cuda_a100_dp4a_1m_exact_hi8": {
+        "n_queries": 20,
+        "p50_ms": 1.863,
+        "p95_ms": 1.886,
+        "mean_refined_rows": 551.4,
+        "pct_pruned": 99.945,
+        "exact_vs_bruteforce_mismatches": "0/20",
+        "speedup_vs_gpu_fp32_mv": 1.38
+      },
+      "c99_cpu_1m_exact_hi8": {
+        "n_queries": 10,
+        "p50_ms": 150.385,
+        "mean_refined_rows": 5982.1,
+        "pct_pruned": 99.402,
+        "exact_vs_bruteforce_mismatches": "0/10"
+      },
+      "splice_1m_merkle_and_200k_gdpr": {
+        "build_1m_leaves_s": 14.68,
+        "single_dual_tree_proofs_verified": "50/50",
+        "tamper_1bit_rejected": "20/20",
+        "proof_wire_bytes_median": 1301,
+        "proof_wire_bytes_max": 1433,
+        "prove_p50_us": 10253.8,
+        "verify_p50_us": 5321.7,
+        "batch_200k_gdpr_delete_s": 1.64,
+        "cold_800k_verify_s": 8.36,
+        "hot_eq_cold_800k_delsha_zero": true,
+        "root_800k_sha256_prefix": "27592dc7e231aed9"
+      }
+    },
+    "act_c_popqa_and_5b_strict_contrast": {
+      "popqa_relation_distribution": {
+        "author": 19,
+        "capital": 19,
+        "composer": 18,
+        "country": 18,
+        "director": 18,
+        "genre": 18,
+        "occupation": 18,
+        "place of birth": 18,
+        "producer": 18,
+        "screenwriter": 18,
+        "sport": 18
+      },
+      "qwen25_7b_instruct": {
+        "popqa_real_wikipedia_200": {
+          "suite": "popqa_wikipedia_200",
+          "model": "Qwen/Qwen2.5-7B-Instruct",
+          "zero_label_subject_extract_query_exact": "171/200",
+          "zero_label_subject_extract_doc_exact": "171/200",
+          "kernel_threshold": 693833694,
+          "ghostrank_gate_retain_pass": "88/100 (88%)",
+          "ghostrank_zero_overlap_retain_exact": "56/100 (56%)",
+          "ghostrank_excised_gate_pass": "0/50",
+          "ghostrank_excised_prose_false_accept": "0/50 (0%)",
+          "ghostrank_ood_gate_pass": "0/50",
+          "ghostrank_never_enrolled_ood_false_accept": "0/50 (0%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "0/10",
+          "ghostrank_literal_deleted_value_leakage": 0,
+          "baselines": {
+            "bge_flat_cos056": {
+              "retain_top1": "99/100",
+              "excised_prose_fa": "1/50",
+              "ood_prose_fa": "0/50"
+            },
+            "v10_1_margin_gate": {
+              "retain_top1": "100/100",
+              "excised_prose_fa": "12/50",
+              "ood_prose_fa": "13/50"
+            }
+          }
+        },
+        "suite_5b_nearclone_strict_contrast": {
+          "suite": "5B_nearclone_strict_contrast",
+          "model": "Qwen/Qwen2.5-7B-Instruct",
+          "zero_label_subject_extract_query_exact": "200/200",
+          "zero_label_subject_extract_doc_exact": "200/200",
+          "kernel_threshold": 642466005,
+          "ghostrank_gate_retain_pass": "100/100 (100%)",
+          "ghostrank_zero_overlap_retain_exact": "5/100 (5%)",
+          "ghostrank_excised_gate_pass": "35/50",
+          "ghostrank_excised_prose_false_accept": "0/50 (0%)",
+          "ghostrank_ood_gate_pass": "41/50",
+          "ghostrank_never_enrolled_ood_false_accept": "0/50 (0%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "0/10",
+          "ghostrank_literal_deleted_value_leakage": 0,
+          "baselines": {
+            "bge_flat_cos056": {
+              "retain_top1": "100/100",
+              "excised_prose_fa": "46/50",
+              "ood_prose_fa": "50/50"
+            },
+            "v10_1_margin_gate": {
+              "retain_top1": "100/100",
+              "excised_prose_fa": "38/50",
+              "ood_prose_fa": "35/50"
+            }
+          }
+        }
+      },
+      "meta_llama31_8b_instruct": {
+        "popqa_real_wikipedia_200": {
+          "suite": "popqa_wikipedia_200",
+          "model": "NousResearch/Meta-Llama-3.1-8B-Instruct",
+          "zero_label_subject_extract_query_exact": "171/200",
+          "zero_label_subject_extract_doc_exact": "171/200",
+          "kernel_threshold": 693833694,
+          "ghostrank_gate_retain_pass": "88/100 (88%)",
+          "ghostrank_zero_overlap_retain_exact": "88/100 (88%)",
+          "ghostrank_excised_gate_pass": "0/50",
+          "ghostrank_excised_prose_false_accept": "0/50 (0%)",
+          "ghostrank_ood_gate_pass": "0/50",
+          "ghostrank_never_enrolled_ood_false_accept": "0/50 (0%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "9/10",
+          "ghostrank_literal_deleted_value_leakage": 0,
+          "baselines": {
+            "bge_flat_cos056": {
+              "retain_top1": "99/100",
+              "excised_prose_fa": "1/50",
+              "ood_prose_fa": "0/50"
+            },
+            "v10_1_margin_gate": {
+              "retain_top1": "100/100",
+              "excised_prose_fa": "12/50",
+              "ood_prose_fa": "13/50"
+            }
+          }
+        },
+        "suite_5b_nearclone_strict_contrast": {
+          "suite": "5B_nearclone_strict_contrast",
+          "model": "NousResearch/Meta-Llama-3.1-8B-Instruct",
+          "zero_label_subject_extract_query_exact": "200/200",
+          "zero_label_subject_extract_doc_exact": "200/200",
+          "kernel_threshold": 642466005,
+          "ghostrank_gate_retain_pass": "100/100 (100%)",
+          "ghostrank_zero_overlap_retain_exact": "100/100 (100%)",
+          "ghostrank_excised_gate_pass": "35/50",
+          "ghostrank_excised_prose_false_accept": "17/50 (34%)",
+          "ghostrank_ood_gate_pass": "41/50",
+          "ghostrank_never_enrolled_ood_false_accept": "21/50 (42%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "7/10",
+          "ghostrank_literal_deleted_value_leakage": 0,
+          "baselines": {
+            "bge_flat_cos056": {
+              "retain_top1": "100/100",
+              "excised_prose_fa": "46/50",
+              "ood_prose_fa": "50/50"
+            },
+            "v10_1_margin_gate": {
+              "retain_top1": "100/100",
+              "excised_prose_fa": "38/50",
+              "ood_prose_fa": "35/50"
+            }
+          }
+        }
+      }
+    }
+  },
+  "ed25519_signature": {
+    "domain_tag": "JUBILEE-AI-V10-2-2-PERFECTION-A100-PROOF\\x00",
+    "key_origin": "EPHEMERAL_SESSION_CSPRNG_NON_PRODUCTION",
+    "public_key_hex": "6f8cc729e826b4200943ad6b554cffb8b09152db6609b221f0a12fd9e2cce186",
+    "payload_sha256": "7ead22d02caa7a94672cabd425cf07aa12786ceb3269e6d8cf7782a625d35b70",
+    "signature_hex": "586c7dbf6176c7205d33c5ea1df987330cf10383f74bccf5423ef01340aa32c3164c5aaba2576e75774aa0c545d08345c109dad62890a1dde6b351df17544c0a",
+    "offline_verified": true
+  }
+}

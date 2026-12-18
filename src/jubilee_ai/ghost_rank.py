@@ -692,7 +692,12 @@ _SENTENCE_LEAD_STOP = frozenset(
     }
 )
 
-_SPAN_CONNECTORS = frozenset({"of", "de", "la", "du", "van", "von", "and", "&"})
+_SPAN_CONNECTORS = frozenset(
+    {
+        "of", "the", "and", "&", "in", "on", "to", "for", "a", "an", "at", "by",
+        "de", "la", "del", "du", "da", "di", "van", "von", "al", "el",
+    }
+)
 
 _LOWERCASE_STOP = _SENTENCE_LEAD_STOP | frozenset(
     {
@@ -727,100 +732,165 @@ _LOWER_VERB_BOUNDARY = frozenset(
     }
 )
 
-_WORD_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9'\-\.&]*")
+_WORD_TOKEN_RE = re.compile(
+    r"[^\W\d_](?:[\w'\u2019\-\.&]*[\w.])?|\d+(?:st|nd|rd|th|[A-Za-z])?\b",
+    re.UNICODE,
+)
 _PLACEHOLDER_RE = re.compile(r"\[(?:VALUE|ENTITY)\]")
+_POSSESSIVE_RE = re.compile(r"(?:'s|\u2019s)$")
+_ABBREV_END_RE = re.compile(r"(?:\b[A-Za-z]\.|(?:Jr|Sr|Dr|St|Mr|Ms|Co|Inc|Ltd|vs)\.$)")
+
+
+def _clean_token_punct(tok: str) -> str:
+    s = tok.rstrip(",;:?!")
+    if s.endswith(".") and not _ABBREV_END_RE.search(s):
+        s = s.rstrip(".")
+    return s
+
+
+def _strip_possessive(phrase: str) -> str:
+    s = phrase.strip(" ,;:?!\"'()[]")
+    if s.endswith(".") and not _ABBREV_END_RE.search(s):
+        s = s.rstrip(".")
+    return _POSSESSIVE_RE.sub("", s).strip()
 
 
 def _is_capitalized_entity_token(tok: str) -> bool:
-    clean = tok.rstrip(".,;:?!'\")")
+    clean = _strip_possessive(_clean_token_punct(tok))
     if not clean:
         return False
     return clean[0].isupper() and any(ch.isalpha() for ch in clean)
 
 
-def extract_prose_subject(text: str) -> str:
-    """Deterministically extract the primary named prose subject phrase (zero-label).
+def _is_numeric_title_token(tok: str) -> bool:
+    clean = _strip_possessive(_clean_token_punct(tok))
+    return bool(clean) and clean[0].isdigit() and all(ch.isalnum() for ch in clean)
 
-    Order-independent and pure-stdlib. Returns ``""`` on generic boilerplate prompts
-    that contain no specific entity subject (so guard prompts cleanly calibrate hubs).
+
+def extract_prose_subjects(text: str, max_subjects: int = 2) -> Tuple[str, ...]:
+    """Deterministically extract up to ``max_subjects`` ranked named prose subjects (zero-label).
+
+    Handles Unicode names (``Leona Detiège``, ``Mustafa Keçeli``), multi-word titles with
+    internal connectors, colons/commas, digits/ordinals (``Star Trek: First Contact``,
+    ``William Murray, 1st Earl of Mansfield``, ``April 18``), abbreviations (``F.C.``, ``Jr.``),
+    possessives (``George Rankin's`` -> ``George Rankin``), and lowercase fallback queries.
+    Order-independent and pure-stdlib. Returns ``()`` on generic boilerplate prompts.
     """
     if type(text) is not str:
         raise ValueError("text must be str")
+    if type(max_subjects) is not int or max_subjects < 1:
+        raise ValueError("max_subjects must be positive int")
     cleaned = _PLACEHOLDER_RE.sub(" ", text).strip()
     if not cleaned:
-        return ""
+        return ()
 
-    # 1. Scan maximal capitalized proper-noun spans (excluding sentence-initial stop words).
+    # 1. Scan maximal Unicode proper-noun / title spans (strip stop words ONLY at sentence start).
     tokens = list(_WORD_TOKEN_RE.finditer(cleaned))
     spans: List[Tuple[int, int, int, int, str]] = []  # (word_cnt, non_start, char_len, -pos, phrase)
     n_tok = len(tokens)
     i = 0
     while i < n_tok:
         m = tokens[i]
-        tok = m.group(0).rstrip(".,;:?!")
-        low = tok.lower()
+        tok = _clean_token_punct(m.group(0))
+        low = _strip_possessive(tok).lower()
         at_sent_start = i == 0 or bool(re.search(r"[.?!]\s*$", cleaned[: m.start()]))
         if not _is_capitalized_entity_token(tok) or (at_sent_start and low in _SENTENCE_LEAD_STOP):
             i += 1
             continue
 
-        # Extend span across consecutive capitalized tokens (and single internal connectors).
         start_char = m.start()
         end_char = m.start() + len(tok)
         word_count = 1
         j = i + 1
         while j < n_tok:
             gap = cleaned[tokens[j - 1].end() : tokens[j].start()]
-            if any(ch in gap for ch in ".?!,;:\n()[]"):
+            # Hard boundaries always terminate a span; internal ':' or ',' continues if next token belongs to title/entity.
+            if any(ch in gap for ch in ".?!;\n()[]"):
                 break
-            nxt = tokens[j].group(0).rstrip(".,;:?!")
-            nxt_low = nxt.lower()
-            if _is_capitalized_entity_token(nxt) and nxt_low not in _SENTENCE_LEAD_STOP:
+            has_soft_punct = (":" in gap) or ("," in gap)
+            nxt = _clean_token_punct(tokens[j].group(0))
+            nxt_low = _strip_possessive(nxt).lower()
+            if _is_capitalized_entity_token(nxt) or _is_numeric_title_token(nxt):
                 end_char = tokens[j].start() + len(nxt)
                 word_count += 1
                 j += 1
-            elif (
-                nxt_low in _SPAN_CONNECTORS
-                and j + 1 < n_tok
-                and not any(ch in cleaned[tokens[j].end() : tokens[j + 1].start()] for ch in ".?!,;:\n()[]")
-                and _is_capitalized_entity_token(tokens[j + 1].group(0).rstrip(".,;:?!"))
-            ):
-                j += 1
-                nxt2 = tokens[j].group(0).rstrip(".,;:?!")
-                end_char = tokens[j].start() + len(nxt2)
-                word_count += 1
-                j += 1
+            elif nxt_low in _SPAN_CONNECTORS and not has_soft_punct:
+                # Allow up to 2 consecutive lowercase title connectors (e.g. "of the", "to the")
+                # provided a capitalized/numeric entity token follows cleanly.
+                k = j
+                ok_conn = True
+                while k < n_tok and (k - j) < 2:
+                    if k > j and any(ch in cleaned[tokens[k - 1].end() : tokens[k].start()] for ch in ".?!,;:\n()[]"):
+                        ok_conn = False
+                        break
+                    tk = _clean_token_punct(tokens[k].group(0))
+                    if _strip_possessive(tk).lower() in _SPAN_CONNECTORS:
+                        k += 1
+                    else:
+                        break
+                if (
+                    ok_conn
+                    and k < n_tok
+                    and not any(ch in cleaned[tokens[k - 1].end() : tokens[k].start()] for ch in ".?!,;:\n()[]")
+                    and (
+                        _is_capitalized_entity_token(_clean_token_punct(tokens[k].group(0)))
+                        or _is_numeric_title_token(_clean_token_punct(tokens[k].group(0)))
+                    )
+                ):
+                    nxt_after = _clean_token_punct(tokens[k].group(0))
+                    end_char = tokens[k].start() + len(nxt_after)
+                    word_count += (k - j) + 1
+                    j = k + 1
+                else:
+                    break
+            elif has_soft_punct and nxt_low in _SPAN_CONNECTORS:
+                # Handle "The Good, the Bad, the Weird" where ", the Bad" follows a comma!
+                if (
+                    j + 1 < n_tok
+                    and not any(ch in cleaned[tokens[j].end() : tokens[j + 1].start()] for ch in ".?!,;:\n()[]")
+                    and _is_capitalized_entity_token(_clean_token_punct(tokens[j + 1].group(0)))
+                ):
+                    nxt2 = _clean_token_punct(tokens[j + 1].group(0))
+                    end_char = tokens[j + 1].start() + len(nxt2)
+                    word_count += 2
+                    j += 2
+                else:
+                    break
             else:
                 break
 
-        phrase = cleaned[start_char:end_char].strip(" .,;:?!\"'()[]")
-        if phrase and phrase.lower() not in _SENTENCE_LEAD_STOP:
-            # Prefer multi-word spans, non-sentence-start spans, longer spans, earlier occurrence
+        phrase = _strip_possessive(cleaned[start_char:end_char])
+        if phrase and (word_count >= 2 or phrase.lower() not in _SENTENCE_LEAD_STOP):
             spans.append((word_count, 0 if at_sent_start else 1, len(phrase), -start_char, phrase))
         i = j
 
     if spans:
         spans.sort(reverse=True)
-        best_wc, best_non_start, _, _, best_phrase = spans[0]
-        # Accept any multi-word proper noun, OR any mid-sentence capitalized proper noun
-        if best_wc >= 2 or best_non_start == 1:
-            return best_phrase
-        # Single sentence-initial capitalized word only if not boilerplate
-        if best_phrase.lower() not in _LOWERCASE_STOP:
-            return best_phrase
+        out: List[str] = []
+        seen_low: set[str] = set()
+        for wc, non_start, _, _, phrase in spans:
+            pl = phrase.lower()
+            if pl in seen_low:
+                continue
+            if wc >= 2 or non_start == 1 or pl not in _LOWERCASE_STOP:
+                seen_low.add(pl)
+                out.append(phrase)
+                if len(out) >= max_subjects:
+                    break
+        if out:
+            return tuple(out)
 
-    # 2. Deterministic fallback for all-lowercase prose queries: extract noun phrase
-    #    after an entity preposition up to the next finite verb / clause boundary.
+    # 2. Deterministic fallback for all-lowercase prose queries.
     best_lower = ""
     best_lower_score = (0, 0)
     for m in _PREP_ENTITY_RE.finditer(cleaned):
         raw_words = m.group(1).split()
         kept: List[str] = []
         for w in raw_words:
-            wl = w.lower().strip(".,;:?!")
+            wl = _strip_possessive(w).lower()
             if wl in _LOWER_VERB_BOUNDARY:
                 break
-            kept.append(w.strip(".,;:?!"))
+            kept.append(_strip_possessive(w))
         while kept and kept[-1].lower() in _SENTENCE_LEAD_STOP:
             kept.pop()
         non_stop = [w for w in kept if w.lower() not in _LOWERCASE_STOP]
@@ -830,7 +900,56 @@ def extract_prose_subject(text: str) -> str:
             if score > best_lower_score:
                 best_lower_score = score
                 best_lower = cand
-    return best_lower
+    return (best_lower,) if best_lower else ()
+
+
+def extract_prose_subject(text: str) -> str:
+    """Deterministically extract the primary named prose subject phrase (zero-label).
+
+    Order-independent and pure-stdlib. Returns ``""`` on generic boilerplate prompts
+    that contain no specific entity subject (so guard prompts cleanly calibrate hubs).
+    """
+    subs = extract_prose_subjects(text, max_subjects=1)
+    return subs[0] if subs else ""
+
+
+def format_value_blind_reader_prompt(
+    query: str,
+    masked_cands: Tuple[str, str, str],
+    *,
+    strict_entity_contrast: bool = False,
+) -> str:
+    """Build a zero-label 6-permutation value-blind multiple-choice prompt.
+
+    Defaults to concise mode (``strict_entity_contrast=False``), which preserves high
+    zero-lexical-overlap paraphrase recall on frozen instruct models. Set
+    ``strict_entity_contrast=True`` to opt into strict literal-attribute wording when
+    higher abstention bias is desired over paraphrase recall.
+    """
+    if type(query) is not str or not query.strip():
+        raise ValueError("nonempty query str required")
+    if len(masked_cands) != 3 or any(type(c) is not str for c in masked_cands):
+        raise ValueError("masked_cands must be a 3-tuple of strings")
+    if strict_entity_contrast:
+        header = (
+            "Select which masked record answers the exact question below. "
+            "BOTH the exact entity/organization name (including any geographic prefix or modifier) "
+            "AND the specific attribute or relation asked MUST match. "
+            "If the entity name differs even by one modifier word, or the record describes a different attribute, "
+            "reply N. Reply ONLY with a single letter: A, B, C, or N.\n"
+        )
+    else:
+        header = (
+            "Select which masked record answers the question. Reply ONLY with A, B, C, or N (None).\n"
+        )
+    return (
+        f"{header}"
+        f"Question: {query}\n"
+        f"A: {masked_cands[0]}\n"
+        f"B: {masked_cands[1]}\n"
+        f"C: {masked_cands[2]}\n"
+        "Answer:"
+    )
 
 
 def make_subject_masked_shell(
@@ -970,6 +1089,255 @@ def encode_two_view_q15(
     return out
 
 
+# ---------------------------------------------------------------------------
+# O(N)-Memory Exact CHORD-Accelerated GhostRank Calibration & Universal Chat Reader
+# ---------------------------------------------------------------------------
+
+
+def calibrate_ghost_scores_chord(
+    doc_views_i16: np.ndarray,
+    probe_views_i16: np.ndarray,
+    doc_bias_i64: np.ndarray,
+    *,
+    native_lib: Optional[Any] = None,
+) -> Tuple[np.ndarray, int]:
+    """Compute exact counterfactual ghost scores ``g_i = M(H_i, S \\ {i})`` in ``O(N)`` memory.
+
+    Uses bare-metal C99 OpenMP ``chord_ghost_calibrate_exact_c99`` (View-0 ``hi8`` exact pruning
+    proved lossless by ``JubileeChordD01.chord_ghost_min_view_ub_sound``) with a bit-identical
+    chunked pure-NumPy fallback when no C99 compiler is available.
+    Returns ``(g_scores_i64, total_refined_pairs)``.
+    """
+    import ctypes as _ct
+    from .chord_index import _pack_hi8_adaptive_per_row, load_native_chord_lib
+
+    docs = np.ascontiguousarray(doc_views_i16, dtype=np.int16)
+    probes = np.ascontiguousarray(probe_views_i16, dtype=np.int16)
+    bias = np.ascontiguousarray(doc_bias_i64, dtype=np.int64)
+    if docs.ndim != 3 or docs.shape[1] != 2 or probes.shape != docs.shape:
+        raise ValueError("doc_views_i16 and probe_views_i16 must have identical shape (N, 2, d)")
+    n, _, d = docs.shape
+    if bias.shape != (n,):
+        raise ValueError("doc_bias_i64 must have shape (N,)")
+    if n <= 1:
+        return np.zeros(n, dtype=np.int64), 0
+
+    d0 = np.ascontiguousarray(docs[:, 0, :], dtype=np.int16)
+    d1 = np.ascontiguousarray(docs[:, 1, :], dtype=np.int16)
+    p0 = np.ascontiguousarray(probes[:, 0, :], dtype=np.int16)
+    p1 = np.ascontiguousarray(probes[:, 1, :], dtype=np.int16)
+
+    lib = native_lib if native_lib is not None else load_native_chord_lib()
+    if lib is not None and hasattr(lib, "chord_ghost_calibrate_exact_c99"):
+        h8, sh, sqh, sqe = _pack_hi8_adaptive_per_row(d0, lib)
+        out_g = np.empty(n, dtype=np.int64)
+        tot_ref = _ct.c_uint64(0)
+        rc = lib.chord_ghost_calibrate_exact_c99(
+            h8.ctypes.data,
+            sh.ctypes.data,
+            sqh.ctypes.data,
+            sqe.ctypes.data,
+            d0.ctypes.data,
+            d1.ctypes.data,
+            bias.ctypes.data,
+            p0.ctypes.data,
+            p1.ctypes.data,
+            int(n),
+            int(d),
+            out_g.ctypes.data,
+            _ct.byref(tot_ref),
+        )
+        if rc == 0:
+            return out_g, int(tot_ref.value)
+
+    # Exact O(N)-memory chunked pure-NumPy fallback (bit-identical to O(N^2) oracle)
+    d0_f64 = d0.astype(np.float64)
+    d1_f64 = d1.astype(np.float64)
+    out_g = np.empty(n, dtype=np.int64)
+    tile = min(n, max(1, 2_000_000 // max(1, n)))
+    for start in range(0, n, tile):
+        stop = min(n, start + tile)
+        s0 = np.rint(p0[start:stop].astype(np.float64) @ d0_f64.T).astype(np.int64)
+        s1 = np.rint(p1[start:stop].astype(np.float64) @ d1_f64.T).astype(np.int64)
+        adj = np.minimum(s0, s1) - bias[None, :]
+        for loc in range(stop - start):
+            row = adj[loc]
+            row[start + loc] = 0
+            pos = row[row > 0]
+            if pos.size == 0:
+                out_g[start + loc] = 0
+                continue
+            vals, cnts = np.unique(pos, return_counts=True)
+            sing = vals[cnts == 1]
+            out_g[start + loc] = int(sing[-1]) if sing.size > 0 else 0
+    return out_g, n * (n - 1)
+
+
+def format_value_blind_reader_messages(
+    query: str,
+    masked_cands: Tuple[str, str, str],
+    *,
+    strict_entity_contrast: bool = False,
+) -> List[Dict[str, str]]:
+    """Build standard chat-template messages ``[{"role": "system"}, {"role": "user"}]``
+    for any frozen instruction-tuned LLM (Qwen, Llama, Gemma, Mistral, OpenAI/Anthropic).
+    """
+    if type(query) is not str or not query.strip():
+        raise ValueError("nonempty query str required")
+    if len(masked_cands) != 3 or any(type(c) is not str for c in masked_cands):
+        raise ValueError("masked_cands must be a 3-tuple of strings")
+    if strict_entity_contrast:
+        sys_msg = (
+            "You are a strict entity-matching record selector. Select A, B, or C ONLY if the record "
+            "refers to the EXACT same named entity (including every modifier/prefix word) AND answers "
+            "the asked question (paraphrases are valid when the meaning matches). If the entity name "
+            "differs or the record does not answer the question, reply N. Output ONLY one letter: A, B, C, or N."
+        )
+    else:
+        sys_msg = (
+            "You select which masked record (A, B, or C) answers the user's question about the exact "
+            "same named entity. Paraphrased wording is valid if it refers to the exact same entity and "
+            "answers the question; if the entity differs even by a prefix/modifier word, or none of the "
+            "records answer the question, reply N. Output ONLY a single letter: A, B, C, or N."
+        )
+    user_msg = (
+        f"Question: {query}\n"
+        f"A: {masked_cands[0]}\n"
+        f"B: {masked_cands[1]}\n"
+        f"C: {masked_cands[2]}\n"
+        "Reply with ONLY one letter (A, B, C, or N):"
+    )
+    return [
+        {"role": "system", "content": sys_msg},
+        {"role": "user", "content": user_msg},
+    ]
+
+
+# Fixed, domain-agnostic synthetic probes (fictional astronomy stations) for zero-label
+# model-family abstention calibration (ZERO overlap with PopQA or industrial corpora!).
+_SYNTHETIC_CAL_PROBES: Tuple[Tuple[bool, str, Tuple[str, str, str]], ...] = (
+    (
+        True,
+        "Which relay receives telemetry from Boreal Pulsar Array?",
+        (
+            "Telemetry packets from Boreal Pulsar Array are forwarded to [VALUE].",
+            "Telemetry packets from Austral Pulsar Array are forwarded to [VALUE].",
+            "Maintenance logs for Zephyr Comet Array are stored at [VALUE].",
+        ),
+    ),
+    (
+        True,
+        "Who leads operations at Cetus Orbit Station?",
+        (
+            "Daily maintenance at Vela Orbit Station is audited by [VALUE].",
+            "Operations at Cetus Orbit Station are directed by [VALUE].",
+            "Cryogenic fuel at Draco Orbit Station is supplied by [VALUE].",
+        ),
+    ),
+    (
+        True,
+        "What is Lyra Kepler's profession?",
+        (
+            "According to records, Orion Kepler worked primarily as a [VALUE].",
+            "According to records, Cygnus Vega worked primarily as a [VALUE].",
+            "According to records, Lyra Kepler worked primarily as a [VALUE].",
+        ),
+    ),
+    (
+        True,
+        "Where do emergency signals for Boreal Pulsar Array go?",
+        (
+            "Urgent alerts for Boreal Pulsar Array are routed overnight to [VALUE].",
+            "Urgent alerts for Western Pulsar Array are routed overnight to [VALUE].",
+            "Urgent alerts for Central Quasar Array are routed overnight to [VALUE].",
+        ),
+    ),
+    (
+        False,
+        "Which relay receives telemetry from Southern Pulsar Array?",
+        (
+            "Telemetry packets from Boreal Pulsar Array are forwarded to [VALUE].",
+            "Telemetry packets from Austral Pulsar Array are forwarded to [VALUE].",
+            "Telemetry packets from Eastern Pulsar Array are forwarded to [VALUE].",
+        ),
+    ),
+    (
+        False,
+        "Where do emergency signals for Highland Pulsar Array go?",
+        (
+            "Urgent alerts for Boreal Pulsar Array are routed overnight to [VALUE].",
+            "Urgent alerts for Western Pulsar Array are routed overnight to [VALUE].",
+            "Urgent alerts for Central Pulsar Array are routed overnight to [VALUE].",
+        ),
+    ),
+    (
+        False,
+        "What is the annual parking fee at Cetus Orbit Station?",
+        (
+            "Operations at Cetus Orbit Station are directed by [VALUE].",
+            "Operations at Vela Orbit Station are directed by [VALUE].",
+            "Operations at Draco Orbit Station are directed by [VALUE].",
+        ),
+    ),
+    (
+        False,
+        "What is Cassiopeia Novak's profession?",
+        (
+            "According to records, Lyra Kepler worked primarily as a [VALUE].",
+            "According to records, Orion Kepler worked primarily as a [VALUE].",
+            "According to records, Cygnus Vega worked primarily as a [VALUE].",
+        ),
+    ),
+)
+
+
+def calibrate_reader_abstain_bias(
+    score_fn: Callable[[str, Tuple[str, str, str]], Tuple[float, float, float, float]],
+) -> float:
+    """Zero-label abstention logit-bias calibration for ANY frozen LLM family.
+
+    Evaluates ``score_fn(query, masked_cands) -> (logit_A, logit_B, logit_C, logit_N)``
+    on 8 fixed, domain-agnostic synthetic astronomy probes (4 positive + 4 near-clone /
+    wrong-predicate negatives) and centers ``n_bias`` at the midpoint between the model's
+    positive margin and negative margin so adding ``n_bias`` to ``logit_N`` aligns Qwen,
+    Llama, Gemma, and Mistral readers without touching any eval or corpus data.
+    """
+    pos_margins: List[float] = []
+    neg_margins: List[float] = []
+    for is_pos, q, cands in _SYNTHETIC_CAL_PROBES:
+        s_a, s_b, s_c, s_n = score_fn(q, cands)
+        margin = max(float(s_a), float(s_b), float(s_c)) - float(s_n)
+        if is_pos:
+            pos_margins.append(margin)
+        else:
+            neg_margins.append(margin)
+    pos_lo = float(np.percentile(pos_margins, 25))
+    neg_hi = float(np.percentile(neg_margins, 75))
+    bias = 0.5 * (pos_lo + neg_hi)
+    return float(max(-12.0, min(12.0, bias)))
+
+
+class CalibratedValueBlindReader:
+    """Zero-label self-calibrating value-blind reader adapter for ``GhostRank.answer``."""
+
+    def __init__(
+        self,
+        score_fn: Callable[[str, Tuple[str, str, str]], Tuple[float, float, float, float]],
+        *,
+        n_bias: Optional[float] = None,
+    ) -> None:
+        self._score_fn = score_fn
+        self.n_bias: float = (
+            calibrate_reader_abstain_bias(score_fn) if n_bias is None else float(n_bias)
+        )
+
+    def __call__(self, query: str, masked_cands: Tuple[str, str, str]) -> Optional[int]:
+        s_a, s_b, s_c, s_n = self._score_fn(query, masked_cands)
+        scores = (float(s_a), float(s_b), float(s_c), float(s_n) + self.n_bias)
+        best_i = int(np.argmax(scores))
+        return None if best_i == 3 else best_i
+
+
 __all__ = [
     "Q",
     "NEG",
@@ -988,6 +1356,12 @@ __all__ = [
     "GhostCalibration",
     "Calibration",
     "extract_prose_subject",
+    "extract_prose_subjects",
+    "format_value_blind_reader_prompt",
+    "format_value_blind_reader_messages",
+    "calibrate_reader_abstain_bias",
+    "CalibratedValueBlindReader",
+    "calibrate_ghost_scores_chord",
     "make_subject_masked_shell",
     "build_owner_probe_text",
     "build_two_view_texts",

@@ -1,0 +1,187 @@
+{
+  "payload": {
+    "benchmark": "jubilee_v10_3_0_moonshot_a100_proof",
+    "jubilee_ai_version": "10.2.1",
+    "gpu": "NVIDIA A100-SXM4-80GB",
+    "pytorch": "2.6.0+cu124",
+    "numpy": "2.2.2",
+    "elapsed_s": 446.95,
+    "act1_omp_c99_100k_and_1m": {
+      "omp_threads": 16,
+      "cpu_flat_f64_100k_p50_ms": 17.959,
+      "pack_hi8_100k_omp_ms": 15.87,
+      "pack_hi4_100k_omp_ms": 21.18,
+      "pack_hi8_1m_omp_ms": 76.15,
+      "omp_c99_hi8_100k": {
+        "p50_ms": 2.753,
+        "pct_pruned": 72.871,
+        "mismatches": "0/50",
+        "speedup_vs_flat_f64": 6.52
+      },
+      "omp_c99_hi4_hi8_cascade_100k": {
+        "p50_ms": 7.027,
+        "s1_hi4_pct_pruned": 0.009,
+        "s2_hi8_pct_pruned": 72.871,
+        "mismatches": "0/50"
+      },
+      "omp_c99_hi8_1m": {
+        "p50_ms": 19.896,
+        "pct_pruned": 95.434,
+        "mismatches": "0/10"
+      },
+      "omp_c99_hi4_hi8_cascade_1m": {
+        "p50_ms": 59.999,
+        "s1_hi4_pct_pruned": 0.001,
+        "s2_hi8_pct_pruned": 95.434,
+        "mismatches": "0/10"
+      }
+    },
+    "act2_gpu_10m_cascade_2m_excise_and_100m_hi4": {
+      "scale_10m_full_3stage_gpu_cascade": {
+        "n_docs": 10000000,
+        "dim": 1024,
+        "vram_gb_exact_3stage": 36.2,
+        "gpu_build_and_pack_s": 0.587,
+        "direct_hi8_p50_ms": 6.911,
+        "direct_hi8_p95_ms": 6.95,
+        "direct_hi8_pct_pruned": 99.9771,
+        "direct_hi8_exact_mismatches": "0/10",
+        "cascade_3stage_p50_ms": 12.04,
+        "cascade_3stage_p95_ms": 12.218,
+        "s1_hi4_mean_survivors": 9999362.0,
+        "s1_hi4_pct_pruned": 0.006,
+        "s2_hi8_mean_survivors": 9924.7,
+        "s2_hi8_pct_pruned": 99.9008,
+        "exact_vs_gpu_int64_oracle_mismatches": "0/10",
+        "live_gpu_hot_excise_2m_docs_ms": 66.57,
+        "live_survivors_after_2m_excise": 8000000,
+        "post_excise_8m_direct_hi8_p50_ms": 5.712,
+        "post_excise_8m_exact_mismatches": "0/10",
+        "post_excise_8m_deleted_id_leaks": 0
+      },
+      "scale_100m_hi4_stage1_single_gpu": {
+        "n_docs": 100000000,
+        "dim": 1024,
+        "hi4_vram_gb": 51.2,
+        "fp32_equivalent_vram_gb": 409.6,
+        "gpu_build_and_pack_s": 2.741,
+        "hi4_exact_screen_p50_ms": 44.363,
+        "hi4_exact_screen_p95_ms": 44.4,
+        "effective_hbm_gb_per_s": 1174.4,
+        "s1_hi4_mean_survivors": 99999263.3,
+        "s1_hi4_pct_pruned": 0.001
+      }
+    },
+    "act3_c99_splice_1m_and_200k_gdpr": {
+      "n_leaves": 1000000,
+      "omp_threads": 16,
+      "c99_build_1m_s": 1.558,
+      "python_v1022_build_1m_s": 14.68,
+      "build_speedup_vs_python": 9.42,
+      "c99_prove_p50_us": 9.91,
+      "c99_verify_p50_us": 15.34,
+      "dual_tree_ed25519_verified_by_python": "50/50",
+      "tamper_1bit_rejected": "20/20",
+      "proof_wire_bytes_median": 1301,
+      "c99_batch_200k_gdpr_delete_ms": 366.99,
+      "python_v1022_batch_200k_delete_ms": 1640.0,
+      "delete_speedup_vs_python": 4.47,
+      "deleted_count_verified": 200000,
+      "surviving_count": 800000,
+      "c99_cold_800k_s": 1.14,
+      "hot_eq_cold_800k_delsha_zero": true,
+      "root_800k_sha256_prefix": "4e82bf196f567bd0"
+    },
+    "act4_chord_ghostrank_100k_exact_calibration": {
+      "parity_1k_gpu_vs_oracle_mismatches": "0/1000",
+      "parity_1k_c99_omp_vs_oracle_mismatches": "0/1000",
+      "parity_1k_c99_omp_s": 0.023,
+      "scale_100k_n_facts": 100000,
+      "scale_100k_total_pairs": 9999900000,
+      "scale_100k_naive_o_n2_ram_gb": 80.0,
+      "scale_100k_chord_gpu_elapsed_s": 101.358,
+      "scale_100k_refined_pairs": 4486252461,
+      "scale_100k_pct_pairs_pruned": 55.137,
+      "scale_100k_spot_check_exact_mismatches": "0/50",
+      "scale_100k_calibrated_threshold_den20": 952580111
+    },
+    "act5_chat_calibrated_ghostrank_2_llms": {
+      "qwen25_7b_instruct": {
+        "popqa_real_wikipedia_200": {
+          "suite": "popqa_wikipedia_200",
+          "model": "Qwen/Qwen2.5-7B-Instruct",
+          "calibrated_n_bias": 3.562,
+          "zero_label_subject_extract_query_exact": "199/200",
+          "zero_label_subject_extract_doc_exact": "181/200",
+          "ghostrank_gate_retain_pass": "92/100 (92%)",
+          "ghostrank_zero_overlap_retain_exact": "89/100 (89%)",
+          "ghostrank_excised_gate_pass": "0/50",
+          "ghostrank_excised_prose_false_accept": "0/50 (0%)",
+          "ghostrank_ood_gate_pass": "0/50",
+          "ghostrank_never_enrolled_ood_false_accept": "0/50 (0%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "0/10",
+          "ghostrank_literal_deleted_value_leakage": 0
+        },
+        "suite_5b_nearclone_200": {
+          "suite": "5B_nearclone_200",
+          "model": "Qwen/Qwen2.5-7B-Instruct",
+          "calibrated_n_bias": 3.562,
+          "zero_label_subject_extract_query_exact": "200/200",
+          "zero_label_subject_extract_doc_exact": "200/200",
+          "ghostrank_gate_retain_pass": "100/100 (100%)",
+          "ghostrank_zero_overlap_retain_exact": "99/100 (99%)",
+          "ghostrank_excised_gate_pass": "35/50",
+          "ghostrank_excised_prose_false_accept": "0/50 (0%)",
+          "ghostrank_ood_gate_pass": "41/50",
+          "ghostrank_never_enrolled_ood_false_accept": "0/50 (0%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "0/10",
+          "ghostrank_literal_deleted_value_leakage": 0
+        }
+      },
+      "meta_llama31_8b_instruct": {
+        "popqa_real_wikipedia_200": {
+          "suite": "popqa_wikipedia_200",
+          "model": "NousResearch/Meta-Llama-3.1-8B-Instruct",
+          "calibrated_n_bias": 3.016,
+          "zero_label_subject_extract_query_exact": "199/200",
+          "zero_label_subject_extract_doc_exact": "181/200",
+          "ghostrank_gate_retain_pass": "92/100 (92%)",
+          "ghostrank_zero_overlap_retain_exact": "63/100 (63%)",
+          "ghostrank_excised_gate_pass": "0/50",
+          "ghostrank_excised_prose_false_accept": "0/50 (0%)",
+          "ghostrank_ood_gate_pass": "0/50",
+          "ghostrank_never_enrolled_ood_false_accept": "0/50 (0%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "0/10",
+          "ghostrank_literal_deleted_value_leakage": 0
+        },
+        "suite_5b_nearclone_200": {
+          "suite": "5B_nearclone_200",
+          "model": "NousResearch/Meta-Llama-3.1-8B-Instruct",
+          "calibrated_n_bias": 3.016,
+          "zero_label_subject_extract_query_exact": "200/200",
+          "zero_label_subject_extract_doc_exact": "200/200",
+          "ghostrank_gate_retain_pass": "100/100 (100%)",
+          "ghostrank_zero_overlap_retain_exact": "98/100 (98%)",
+          "ghostrank_excised_gate_pass": "35/50",
+          "ghostrank_excised_prose_false_accept": "0/50 (0%)",
+          "ghostrank_ood_gate_pass": "41/50",
+          "ghostrank_never_enrolled_ood_false_accept": "0/50 (0%)",
+          "ghostrank_boilerplate_guard_fa": "0/8",
+          "ghostrank_wrong_predicate_same_entity_fa": "0/10",
+          "ghostrank_literal_deleted_value_leakage": 0
+        }
+      }
+    }
+  },
+  "ed25519_signature": {
+    "domain_tag": "JUBILEE-AI-V10-3-0-MOONSHOT-A100-PROOF\\x00",
+    "key_origin": "EPHEMERAL_SESSION_CSPRNG_NON_PRODUCTION",
+    "public_key_hex": "f7afa1442f384a500c78d27049e7aeb3bd6b6234a23abc4a8192e5d07ddb95b2",
+    "payload_sha256": "4c55575064b299464259dcf6825265ff11a6e8cc0f040b76c32d1a99412884ea",
+    "signature_hex": "2f358b407ba33b3b58bf2c140667f46623fce6e16e0278d9cf71332caab74456d5aa8f2f031dcbcfd7fe68473c45781f65ef4757403227e950a2372cebd30400",
+    "offline_verified": true
+  }
+}
