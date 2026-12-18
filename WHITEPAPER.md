@@ -272,6 +272,6 @@ PYTHONPATH=src python -m jubilee_ai.cli audit \
   year         = {2026},
   version      = {10.0.0},
   license      = {Apache-2.0},
-  url          = {https://github.com/ThaddeusHolston/jubilee-ai}
+  url          = {https://github.com/jubileecert/jubilee-ai}
 }
 ```

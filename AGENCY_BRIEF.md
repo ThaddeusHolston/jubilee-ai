@@ -37,7 +37,7 @@ The on-disk live `v2.1.0` A100 receipts are cryptographically bound to the `v2.1
 4. **Sixteen Conditional Limits & Systems Boundaries (`F1–F16`):** Documented explicitly in [`WHITEPAPER.md`](WHITEPAPER.md) §5, including `SR-41` external API irreversibility, `F3` TPM-less whole-state rollback, `F13` event-vs-token causal encoder coupling, and `F14` rounded partial-sum cancellation.
 
 ### 6. Independent Offline Verification (Provisioned Checkout — Zero Shared Secret)
-*(Requires a local checkout with Python 3.10+, `numpy>=1.24.0`, and Lean 4.36.0; typical wall-clock ~2 minutes depending on CPU. Online acquisition: `git clone https://github.com/ThaddeusHolston/jubilee-ai.git`.)*
+*(Requires a local checkout with Python 3.10+, `numpy>=1.24.0`, and Lean 4.36.0; typical wall-clock ~2 minutes depending on CPU. Online acquisition: `git clone https://github.com/jubileecert/jubilee-ai.git`.)*
 ```bash
 cd jubilee-ai
 PYTHONPATH=src python -O -B -m unittest discover -s tests -v
