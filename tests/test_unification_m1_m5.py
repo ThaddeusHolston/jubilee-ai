@@ -546,7 +546,7 @@ class TestUnificationM1M5(unittest.TestCase):
             [REPO_ROOT / "LemmaCPlusVerified.lean"] + list((REPO_ROOT / "lean").glob("*.lean")),
             key=lambda p: p.name,
         )
-        self.assertEqual(len(lean_files), 271, f"Expected 271 Lean modules, found {[p.name for p in lean_files]}")
+        self.assertEqual(len(lean_files), 277, f"Expected 277 Lean modules, found {[p.name for p in lean_files]}")
 
         decl_pat = re.compile(r"(?m)^[ \t]*(?:(private)\s+)?(theorem|lemma)\s+([A-Za-z0-9_']+)")
         escape_pat = re.compile(r"\b(sorry|axiom|native_decide|implemented_by)\b")
@@ -579,10 +579,10 @@ class TestUnificationM1M5(unittest.TestCase):
             else:
                 pure_init_files.append(rel)
 
-        self.assertEqual(len(pure_init_files), 150)
+        self.assertEqual(len(pure_init_files), 156)
         self.assertEqual(len(mathlib_files), 121)
-        self.assertEqual(pub_total, 11179)
-        self.assertEqual(all_total, 11814)
+        self.assertEqual(pub_total, 11288)
+        self.assertEqual(all_total, 11923)
 
         # Lock CI workflow to verify EVERY canonical Lean file (both pure-Init and Mathlib)!
         ci_txt = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")

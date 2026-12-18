@@ -103,7 +103,7 @@ jobs:
           "$SMOKE_TMP/wheel-venv/bin/jubilee" demo
           # Run full test suite against the INSTALLED WHEEL (without src/ shadowing!)
           JUBILEE_TEST_INSTALLED=1 "$SMOKE_TMP/wheel-venv/bin/python" -O -B -m unittest discover -s tests -v
-          # Verify freshly built sdist contains all 271 canonical Lean proofs, Lake files, docs, assets, and passes full test discovery!
+          # Verify freshly built sdist contains all 277 canonical Lean proofs, Lake files, docs, assets, and passes full test discovery!
           mkdir -p "$SMOKE_TMP/sdist"
           tar -xzf dist/jubilee_ai-*.tar.gz -C "$SMOKE_TMP/sdist"
           SDIST_DIR="$(find "$SMOKE_TMP/sdist" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
@@ -293,13 +293,19 @@ jobs:
             lean/V10D09PostDeletionAccrualFrontier.lean \
             lean/V10D10InputPrivateGenerationalFirewall.lean \
             lean/JubileeV10PlanetaryScaleCapstone.lean \
+            lean/JubileeChordD01.lean \
+            lean/JubileeGhostRankD02.lean \
+            lean/JubileeRbaD03.lean \
+            lean/JubileeArgusD04.lean \
+            lean/JubileeSpliceD05.lean \
+            lean/JubileePorticoD06.lean \
             research/seven_pillars/SevenPillars.lean; do
             echo "=== Checking $f ==="
             lean -DwarningAsError=true "$f"
           done
 
   lean4-mathlib-verification:
-    name: Lean 4.36.0 Full Lake/Mathlib Verification (All 271 Canonical + Research Modules)
+    name: Lean 4.36.0 Full Lake/Mathlib Verification (All 277 Canonical + Research Modules)
     runs-on: ubuntu-latest
 
     steps:

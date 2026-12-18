@@ -312,10 +312,10 @@ class TestV100PlanetaryScale(unittest.TestCase):
         self.assertEqual(cli_main(["planetary-audit"]), 0)
 
         # Strict v10.0.0 release hygiene
-        self.assertEqual(ja.__version__, "10.1.0")
+        self.assertEqual(ja.__version__, "10.2.0")
         src_dir = REPO_ROOT / "src" / "jubilee_ai"
         py_files = sorted(src_dir.glob("*.py"))
-        self.assertEqual(len(py_files), 63)
+        self.assertEqual(len(py_files), 69)
         for p in py_files:
             raw = p.read_text(encoding="utf-8")
             tree = ast.parse(raw, filename=str(p))

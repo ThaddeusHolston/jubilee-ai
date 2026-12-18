@@ -1,5 +1,5 @@
 name = "JubileeAI"
-version = "10.1.0"
+version = "10.2.0"
 defaultTargets = ["LemmaCPlusVerified", "JubileeLean"]
 
 [[require]]
@@ -285,5 +285,11 @@ roots = [
   "V10D09PostDeletionAccrualFrontier",
   "V10D10InputPrivateGenerationalFirewall",
   "JubileeV10PlanetaryScaleCapstone",
+  "JubileeChordD01",
+  "JubileeGhostRankD02",
+  "JubileeRbaD03",
+  "JubileeArgusD04",
+  "JubileeSpliceD05",
+  "JubileePorticoD06",
 ]
 allowNonModules = true
