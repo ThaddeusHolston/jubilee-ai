@@ -20,8 +20,10 @@ Guarantees:
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
+import struct
 import threading
 import unicodedata
 from collections import Counter
@@ -34,10 +36,15 @@ import numpy as np
 from ._guards import require_utf8_str
 from .audit_ledger import (
     CStarTwoPhaseSemilattice,
-    canonical_json_bytes,
     sha256_array,
     sha256_bytes,
 )
+
+
+def _sha256_update_str(hasher: Any, text: str) -> None:
+    raw = text.encode("utf-8")
+    hasher.update(struct.pack("<Q", len(raw)))
+    hasher.update(raw)
 
 _BM25_INVISIBLE_FILLERS: Set[str] = {
     "\u3164", "\u115f", "\u1160", "\uffa0", "\u180e", "\u2800", "\ufffc",
@@ -90,6 +97,23 @@ _BM25_STOPWORDS: Set[str] = {
 
 _IDENT_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[-_./:=][a-z0-9]+)*")
 _IDENT_SPLIT_RE = re.compile(r"[-_./:=]+")
+_STRUCTURED_ID_RE = re.compile(r"(?=.*[a-z])(?=.*[0-9])[a-z0-9]+(?:[-_./:=][a-z0-9]+)+")
+
+
+def extract_structured_ids(text: str) -> List[str]:
+    """Extract normalized explicit compound alphanumeric code tokens (e.g. ``svc-9500-omega``).
+
+    Applies the exact Unicode NFKD + homoglyph/invisible-filler sanitizer from ``_normalize_bm25_text``
+    so obfuscated identifiers normalize before checking corpus document frequency.
+    """
+    low = _normalize_bm25_text(text).lower()
+    seen: Set[str] = set()
+    out: List[str] = []
+    for tok in _IDENT_TOKEN_RE.findall(low):
+        if _STRUCTURED_ID_RE.fullmatch(tok) and tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
 
 
 def tokenize_exact_bm25(text: str) -> List[str]:
@@ -400,28 +424,129 @@ class ExactBM25MemoryStore:
         self._doc_lens: Dict[str, int] = {}
         self._df: Counter[str] = Counter()
         self._total_doc_len: int = 0
+        self._postings: Dict[str, Dict[str, int]] = {}
+        self._role_to_sid: Dict[str, str] = {}
+        self._synced_cstar_rev: int = -1
+        self._mut_epoch: int = 0
+        self._cache_rev: int = -1
+        self._cache_mut_epoch: int = -1
+        self._cache_sids: Tuple[str, ...] = ()
+        self._cache_sid_to_idx: Dict[str, int] = {}
+        self._cache_doc_norm: Optional[np.ndarray] = None
+        self._cache_term_arrs: Dict[str, Tuple[np.ndarray, np.ndarray]] = {}
         self._lock = threading.RLock()
 
     def __getstate__(self) -> Dict[str, Any]:
         with self._lock:
             self._sync_cstar_locked()
             st = dict(self.__dict__)
-            st.pop("_lock", None)
+            for ephemeral in (
+                "_lock",
+                "_postings",
+                "_role_to_sid",
+                "_synced_cstar_rev",
+                "_mut_epoch",
+                "_cache_rev",
+                "_cache_mut_epoch",
+                "_cache_sids",
+                "_cache_sid_to_idx",
+                "_cache_doc_norm",
+                "_cache_term_arrs",
+            ):
+                st.pop(ephemeral, None)
             st["cstar"] = self.cstar.project_serve_clone()
             return st
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         self.__dict__.update(state)
         self._lock = threading.RLock()
+        self._postings = {}
+        for sid, tf in self._doc_tfs.items():
+            for term, cnt in tf.items():
+                if cnt > 0:
+                    bucket = self._postings.get(term)
+                    if bucket is None:
+                        self._postings[term] = {sid: int(cnt)}
+                    else:
+                        bucket[sid] = int(cnt)
+        self._role_to_sid = {rk: sid for sid, rk in self.roles.items()}
+        self._synced_cstar_rev = -1
+        self._mut_epoch = 0
+        self._cache_rev = -1
+        self._cache_mut_epoch = -1
+        self._cache_sids = ()
+        self._cache_sid_to_idx = {}
+        self._cache_doc_norm = None
+        self._cache_term_arrs = {}
+
+    def _invalidate_bm25_cache_locked(self) -> None:
+        self._mut_epoch += 1
+        self._cache_doc_norm = None
+        self._cache_term_arrs.clear()
+        self._cache_sids = ()
+        self._cache_sid_to_idx = {}
+
+    def _get_bm25_epoch_cache_locked(self) -> Tuple[Tuple[str, ...], Dict[str, int], np.ndarray]:
+        cur_rev = self.cstar.revision
+        if (
+            self._cache_doc_norm is not None
+            and self._cache_rev == cur_rev
+            and self._cache_mut_epoch == self._mut_epoch
+        ):
+            return self._cache_sids, self._cache_sid_to_idx, self._cache_doc_norm
+        sids = tuple(sorted(self.docs.keys()))
+        n_docs = len(sids)
+        sid_to_idx = {sid: idx for idx, sid in enumerate(sids)}
+        if n_docs == 0 or self._total_doc_len <= 0:
+            doc_norm = np.empty((0,), dtype=np.float64)
+        else:
+            avgdl = float(self._total_doc_len) / float(n_docs)
+            dl_arr = np.fromiter((float(self._doc_lens[sid]) for sid in sids), dtype=np.float64, count=n_docs)
+            doc_norm = self.k1 * (1.0 - self.b + self.b * (dl_arr / avgdl))
+        self._cache_sids = sids
+        self._cache_sid_to_idx = sid_to_idx
+        self._cache_doc_norm = doc_norm
+        self._cache_term_arrs = {}
+        self._cache_rev = cur_rev
+        self._cache_mut_epoch = self._mut_epoch
+        return sids, sid_to_idx, doc_norm
+
+    def _add_doc_postings_locked(self, sid: str, tf: Counter[str]) -> None:
+        for term, cnt in tf.items():
+            if cnt <= 0:
+                continue
+            self._df[term] += 1
+            bucket = self._postings.get(term)
+            if bucket is None:
+                self._postings[term] = {sid: int(cnt)}
+            else:
+                bucket[sid] = int(cnt)
+        self._invalidate_bm25_cache_locked()
+
+    def _remove_doc_postings_locked(self, sid: str, tf: Counter[str]) -> None:
+        for term in tf.keys():
+            self._df[term] -= 1
+            if self._df[term] <= 0:
+                del self._df[term]
+            bucket = self._postings.get(term)
+            if bucket is not None:
+                bucket.pop(sid, None)
+                if not bucket:
+                    del self._postings[term]
+        self._invalidate_bm25_cache_locked()
 
     def _sync_cstar_locked(self, *, live_override: Optional[Tuple[Any, Dict[str, str], Any]] = None) -> None:
         """Purge any items peer-excised, graduated, refused, or role-tombstoned on shared C* (`VF-0273`, `W02-A13-R2-F03`)."""
-        if live_override is not None:
-            live_ids, live_roles, tomb_roles = live_override
-        else:
+        if live_override is None:
+            cur_rev = self.cstar.revision
+            if cur_rev == self._synced_cstar_rev:
+                return
             _rev, live_ids, live_roles = self.cstar.snapshot_live_roles()
             with self.cstar._lock:
                 tomb_roles = frozenset(self.cstar.tombstoned_roles)
+        else:
+            _rev = None
+            live_ids, live_roles, tomb_roles = live_override
         stale = [
             sid
             for sid in list(self.docs.keys())
@@ -432,15 +557,16 @@ class ExactBM25MemoryStore:
         for sid in stale:
             tf = self._doc_tfs.pop(sid, None)
             if tf is not None:
-                for term in tf.keys():
-                    self._df[term] -= 1
-                    if self._df[term] <= 0:
-                        del self._df[term]
+                self._remove_doc_postings_locked(sid, tf)
             old_len = self._doc_lens.pop(sid, 0)
             self._total_doc_len -= old_len
             self.docs.pop(sid, None)
             self.answers.pop(sid, None)
-            self.roles.pop(sid, None)
+            old_rk = self.roles.pop(sid, None)
+            if old_rk is not None and self._role_to_sid.get(old_rk) == sid:
+                del self._role_to_sid[old_rk]
+        if _rev is not None:
+            self._synced_cstar_rev = _rev
 
     def enroll(
         self,
@@ -460,12 +586,13 @@ class ExactBM25MemoryStore:
         with self._lock:
             self._sync_cstar_locked()
             # Reject local duplicate or role collision BEFORE consulting/mutating C* (`VF-0270`, `W06-A42-F09`)
-            if sid in self.docs or any(r == rk for r in self.roles.values()):
+            if sid in self.docs or rk in self._role_to_sid:
                 return False
             if check_cstar:
                 admitted, _ = self.cstar.enroll(sid, role_key=rk)
                 if not admitted:
                     return False
+                self._synced_cstar_rev = self.cstar.revision
             else:
                 _rev, live_ids, live_roles = self.cstar.snapshot_live_roles()
                 if sid not in live_ids or live_roles.get(sid) != rk:
@@ -473,70 +600,116 @@ class ExactBM25MemoryStore:
                 allowed, _ = self.cstar.check_sticky_guard(sid, role_key=rk)
                 if not allowed:
                     return False
+                self._synced_cstar_rev = _rev
             self.docs[sid] = str(text)
             self.answers[sid] = str(text if answer is None else answer)
             self.roles[sid] = rk
+            self._role_to_sid[rk] = sid
             self._doc_tfs[sid] = tf
             self._doc_lens[sid] = len(toks)
             self._total_doc_len += len(toks)
-            for term in tf.keys():
-                self._df[term] += 1
+            self._add_doc_postings_locked(sid, tf)
             return True
 
-    def hot_excise(self, item_id: str, *, update_cstar: bool = True) -> bool:
+    def hot_excise(self, item_id: str, *, update_cstar: bool = True, _skip_sync: bool = False) -> bool:
         if type(update_cstar) is not bool:
             raise ValueError("update_cstar must be bool.")
         sid = str(item_id)
         with self._lock:
+            rev_before = self.cstar.revision
+            was_synced = (self._synced_cstar_rev == rev_before)
             if update_cstar:
                 self.cstar.excise(sid)
             tf = self._doc_tfs.pop(sid, None)
             existed = tf is not None
             if tf is not None:
-                for term in tf.keys():
-                    self._df[term] -= 1
-                    if self._df[term] <= 0:
-                        del self._df[term]
+                self._remove_doc_postings_locked(sid, tf)
             old_len = self._doc_lens.pop(sid, 0)
             self._total_doc_len -= old_len
             self.docs.pop(sid, None)
             self.answers.pop(sid, None)
-            self.roles.pop(sid, None)
-            self._sync_cstar_locked()
+            old_rk = self.roles.pop(sid, None)
+            if old_rk is not None and self._role_to_sid.get(old_rk) == sid:
+                del self._role_to_sid[old_rk]
+            if not _skip_sync:
+                rev_after = self.cstar.revision
+                if update_cstar and was_synced and rev_after == rev_before + 1:
+                    self._synced_cstar_rev = rev_after
+                else:
+                    self._sync_cstar_locked()
             return existed
 
-    def score_all(self, query: str) -> List[Tuple[str, float]]:
+    def _score_vector_locked(
+        self,
+        query: str,
+        *,
+        require_structured_id_hit: bool = False,
+    ) -> Tuple[Tuple[str, ...], Optional[np.ndarray]]:
+        self._sync_cstar_locked()
+        n_docs = len(self.docs)
+        if n_docs == 0 or self._total_doc_len <= 0:
+            return (), None
+        if require_structured_id_hit:
+            sids_in_q = extract_structured_ids(query)
+            if sids_in_q and not any(self._df.get(cid, 0) > 0 for cid in sids_in_q):
+                return (), None
+        q_toks = tokenize_exact_bm25(query)
+        if not q_toks:
+            return (), None
+        sids, sid_to_idx, doc_norm = self._get_bm25_epoch_cache_locked()
+        q_unique = sorted(set(q_toks))
+        k1_plus_1 = self.k1 + 1.0
+        n_docs_f = float(n_docs)
+        scores = np.zeros(n_docs, dtype=np.float64)
+        postings = self._postings
+        df_map = self._df
+        term_cache = self._cache_term_arrs
+        any_hit = False
+        # Canonical sorted-term accumulation: for every doc idx, terms are summed in exact
+        # alphabetical `q_unique` order in float64 -> bit-identical across k! insertion orders!
+        for term in q_unique:
+            bucket = postings.get(term)
+            if not bucket:
+                continue
+            df = df_map.get(term, 0)
+            if df <= 0:
+                continue
+            cached_t = term_cache.get(term)
+            if cached_t is None:
+                m = len(bucket)
+                idx_arr = np.fromiter((sid_to_idx[sid] for sid in bucket.keys()), dtype=np.int32, count=m)
+                tf_arr = np.fromiter(
+                    (float(3 if tf_raw > 3 else tf_raw) for tf_raw in bucket.values()),
+                    dtype=np.float64,
+                    count=m,
+                )
+                cached_t = (idx_arr, tf_arr)
+                term_cache[term] = cached_t
+            idx_arr, tf_arr = cached_t
+            idf = math.log((n_docs_f - float(df) + 0.5) / (float(df) + 0.5) + 1.0)
+            denom = np.maximum(tf_arr + doc_norm[idx_arr], 1e-12)
+            scores[idx_arr] += idf * (tf_arr * k1_plus_1) / denom
+            any_hit = True
+        if not any_hit:
+            return sids, None
+        return sids, scores
+
+    def score_all(
+        self,
+        query: str,
+        *,
+        require_structured_id_hit: bool = False,
+    ) -> List[Tuple[str, float]]:
         with self._lock:
-            self._sync_cstar_locked()
-            n_docs = len(self.docs)
-            if n_docs == 0 or self._total_doc_len <= 0:
+            sids, scores = self._score_vector_locked(query, require_structured_id_hit=require_structured_id_hit)
+            if scores is None:
                 return []
-            avgdl = float(self._total_doc_len) / float(n_docs)
-            q_toks = tokenize_exact_bm25(query)
-            if not q_toks:
+            nz = np.flatnonzero(scores > 0.0)
+            if nz.size == 0:
                 return []
-            q_unique = sorted(set(q_toks))
-            k1 = self.k1
-            b = self.b
-            scores: List[Tuple[str, float]] = []
-            for sid in sorted(self.docs.keys()):
-                tf_map = self._doc_tfs[sid]
-                dl = float(self._doc_lens[sid])
-                s = 0.0
-                for term in q_unique:
-                    tf_raw = tf_map.get(term, 0)
-                    if tf_raw <= 0:
-                        continue
-                    # Cap per-term TF to block adversarial keyword-stuffing hijack (`W06-A42-F04`)
-                    tf = min(tf_raw, 3)
-                    df = self._df.get(term, 0)
-                    idf = math.log((float(n_docs) - float(df) + 0.5) / (float(df) + 0.5) + 1.0)
-                    denom = float(tf) + k1 * (1.0 - b + b * (dl / avgdl))
-                    s += idf * (float(tf) * (k1 + 1.0)) / max(denom, 1e-12)
-                if s > 0.0:
-                    scores.append((sid, s))
-            scores.sort(key=lambda kv: (-kv[1], kv[0]))
-            return scores
+            out = [(sids[int(i)], float(scores[int(i)])) for i in nz]
+            out.sort(key=lambda kv: (-kv[1], kv[0]))
+            return out
 
     def retrieve(
         self,
@@ -544,26 +717,55 @@ class ExactBM25MemoryStore:
         *,
         top_k: int = 1,
         ood_threshold: Optional[float] = None,
+        require_structured_id_hit: bool = False,
     ) -> List[Tuple[str, float, str]]:
+        k_req = max(0, int(top_k))
+        if k_req == 0:
+            return []
         thr = self.ood_threshold if ood_threshold is None else float(ood_threshold)
         with self._lock:
-            ranked = self.score_all(query)
+            sids, scores = self._score_vector_locked(query, require_structured_id_hit=require_structured_id_hit)
+            if scores is None:
+                return []
+            nz = np.flatnonzero(scores > thr)
+            if nz.size == 0:
+                return []
+            if nz.size > 64 and k_req < nz.size:
+                sub = scores[nz]
+                cut = float(np.partition(sub, sub.size - k_req)[sub.size - k_req])
+                cand = nz[sub >= cut]
+            else:
+                cand = nz
+            order = sorted((int(i) for i in cand), key=lambda i: (-float(scores[i]), sids[i]))
             out: List[Tuple[str, float, str]] = []
-            for sid, sc in ranked[: max(0, int(top_k))]:
-                if sc > thr:
-                    out.append((sid, sc, self.answers[sid]))
+            for idx in order[:k_req]:
+                sid = sids[idx]
+                out.append((sid, float(scores[idx]), self.answers[sid]))
             return out
 
     def canonical_store_sha256(self) -> str:
-        """Order-independent canonical D_serve SHA-256 (zero tombstone leakage, `Hot == Cold`)."""
+        """Order-independent streaming canonical D_serve SHA-256 (zero tombstone leakage, `Hot == Cold`)."""
         with self._lock:
             self._sync_cstar_locked()
-            active_items = [
-                (sid, self.docs[sid], self.answers[sid], sorted(self._doc_tfs[sid].items()), self._doc_lens[sid])
-                for sid in sorted(self.docs.keys())
-            ]
-            df_sorted = sorted(self._df.items())
-            return sha256_bytes(canonical_json_bytes({"docs": active_items, "df": df_sorted}))
+            h = hashlib.sha256(b"JUBILEE_EXACT_BM25_STORE_V2\x00")
+            sids = sorted(self.docs.keys())
+            h.update(struct.pack("<Q", len(sids)))
+            for sid in sids:
+                _sha256_update_str(h, sid)
+                _sha256_update_str(h, self.docs[sid])
+                _sha256_update_str(h, self.answers[sid])
+                h.update(struct.pack("<Q", int(self._doc_lens[sid])))
+                tf_items = sorted(self._doc_tfs[sid].items())
+                h.update(struct.pack("<Q", len(tf_items)))
+                for term, cnt in tf_items:
+                    _sha256_update_str(h, term)
+                    h.update(struct.pack("<q", int(cnt)))
+            df_items = sorted(self._df.items())
+            h.update(struct.pack("<Q", len(df_items)))
+            for term, df in df_items:
+                _sha256_update_str(h, term)
+                h.update(struct.pack("<q", int(df)))
+            return h.hexdigest()
 
     def storage_bytes_breakdown(self) -> Dict[str, Any]:
         with self._lock:
@@ -606,27 +808,87 @@ class ExactDenseMemoryStore:
         self.docs: Dict[str, str] = {}
         self.answers: Dict[str, str] = {}
         self.roles: Dict[str, str] = {}
+        self._role_to_sid: Dict[str, str] = {}
+        self._synced_cstar_rev: int = -1
+        self._mut_epoch: int = 0
+        self._cached_rev: int = -1
+        self._cached_mut_epoch: int = -1
+        self._cached_sids: Tuple[str, ...] = ()
+        self._cached_unit_mat: Optional[np.ndarray] = None
         self._lock = threading.RLock()
 
     def __getstate__(self) -> Dict[str, Any]:
         with self._lock:
             self._sync_cstar_locked()
             st = dict(self.__dict__)
-            st.pop("_lock", None)
+            for ephemeral in (
+                "_lock",
+                "_role_to_sid",
+                "_synced_cstar_rev",
+                "_mut_epoch",
+                "_cached_rev",
+                "_cached_mut_epoch",
+                "_cached_sids",
+                "_cached_unit_mat",
+            ):
+                st.pop(ephemeral, None)
             st["cstar"] = self.cstar.project_serve_clone()
             return st
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         self.__dict__.update(state)
         self._lock = threading.RLock()
+        self._role_to_sid = {rk: sid for sid, rk in self.roles.items()}
+        self._synced_cstar_rev = -1
+        self._mut_epoch = 0
+        self._cached_rev = -1
+        self._cached_mut_epoch = -1
+        self._cached_sids = ()
+        self._cached_unit_mat = None
+
+    def _invalidate_cache_locked(self) -> None:
+        self._mut_epoch += 1
+        self._cached_unit_mat = None
+        self._cached_sids = ()
+
+    def _get_canonical_unit_matrix_locked(self) -> Tuple[Tuple[str, ...], np.ndarray]:
+        cur_rev = self.cstar.revision
+        if (
+            self._cached_unit_mat is not None
+            and self._cached_rev == cur_rev
+            and self._cached_mut_epoch == self._mut_epoch
+        ):
+            return self._cached_sids, self._cached_unit_mat
+        sids = tuple(sorted(self.vectors.keys()))
+        if not sids:
+            empty = np.empty((0, self.dim), dtype=np.float32)
+            self._cached_sids = ()
+            self._cached_unit_mat = empty
+            self._cached_rev = cur_rev
+            self._cached_mut_epoch = self._mut_epoch
+            return (), empty
+        # Canonical stored FP16 rows normalized by their actual stored norms (`VF-0271`) in sorted ID order
+        mat64 = np.stack([self.vectors[s] for s in sids], axis=0).astype(np.float64)
+        row_norms = np.linalg.norm(mat64, axis=1)
+        safe_norms = np.where(row_norms > 1e-12, row_norms, 1.0)
+        unit32 = np.ascontiguousarray(mat64 / safe_norms[:, None], dtype=np.float32)
+        self._cached_sids = sids
+        self._cached_unit_mat = unit32
+        self._cached_rev = cur_rev
+        self._cached_mut_epoch = self._mut_epoch
+        return sids, unit32
 
     def _sync_cstar_locked(self, *, live_override: Optional[Tuple[Any, Dict[str, str], Any]] = None) -> None:
-        if live_override is not None:
-            live_ids, live_roles, tomb_roles = live_override
-        else:
+        if live_override is None:
+            cur_rev = self.cstar.revision
+            if cur_rev == self._synced_cstar_rev:
+                return
             _rev, live_ids, live_roles = self.cstar.snapshot_live_roles()
             with self.cstar._lock:
                 tomb_roles = frozenset(self.cstar.tombstoned_roles)
+        else:
+            _rev = None
+            live_ids, live_roles, tomb_roles = live_override
         stale = [
             sid
             for sid in list(self.vectors.keys())
@@ -634,11 +896,17 @@ class ExactDenseMemoryStore:
             or self.roles.get(sid, f"skill_role:{sid}") in tomb_roles
             or (sid in live_roles and self.roles.get(sid, live_roles[sid]) != live_roles[sid])
         ]
-        for sid in stale:
-            self.vectors.pop(sid, None)
-            self.docs.pop(sid, None)
-            self.answers.pop(sid, None)
-            self.roles.pop(sid, None)
+        if stale:
+            for sid in stale:
+                self.vectors.pop(sid, None)
+                self.docs.pop(sid, None)
+                self.answers.pop(sid, None)
+                old_rk = self.roles.pop(sid, None)
+                if old_rk is not None and self._role_to_sid.get(old_rk) == sid:
+                    del self._role_to_sid[old_rk]
+            self._invalidate_cache_locked()
+        if _rev is not None:
+            self._synced_cstar_rev = _rev
 
     def _prepare_unit_fp16(self, embedding: np.ndarray) -> np.ndarray:
         raw = np.asarray(embedding)
@@ -674,12 +942,13 @@ class ExactDenseMemoryStore:
         v16 = self._prepare_unit_fp16(embedding) if _prepared_v16 is None else _prepared_v16
         with self._lock:
             self._sync_cstar_locked()
-            if sid in self.vectors or any(r == rk for r in self.roles.values()):
+            if sid in self.vectors or rk in self._role_to_sid:
                 return False
             if check_cstar:
                 admitted, _ = self.cstar.enroll(sid, role_key=rk)
                 if not admitted:
                     return False
+                self._synced_cstar_rev = self.cstar.revision
             else:
                 _rev, live_ids, live_roles = self.cstar.snapshot_live_roles()
                 if sid not in live_ids or live_roles.get(sid) != rk:
@@ -687,24 +956,38 @@ class ExactDenseMemoryStore:
                 allowed, _ = self.cstar.check_sticky_guard(sid, role_key=rk)
                 if not allowed:
                     return False
+                self._synced_cstar_rev = _rev
             self.vectors[sid] = v16
             self.docs[sid] = str(text)
             self.answers[sid] = str(text if answer is None else answer)
             self.roles[sid] = rk
+            self._role_to_sid[rk] = sid
+            self._invalidate_cache_locked()
             return True
 
-    def hot_excise(self, item_id: str, *, update_cstar: bool = True) -> bool:
+    def hot_excise(self, item_id: str, *, update_cstar: bool = True, _skip_sync: bool = False) -> bool:
         if type(update_cstar) is not bool:
             raise ValueError("update_cstar must be bool.")
         sid = str(item_id)
         with self._lock:
+            rev_before = self.cstar.revision
+            was_synced = (self._synced_cstar_rev == rev_before)
             if update_cstar:
                 self.cstar.excise(sid)
             existed = self.vectors.pop(sid, None) is not None
             self.docs.pop(sid, None)
             self.answers.pop(sid, None)
-            self.roles.pop(sid, None)
-            self._sync_cstar_locked()
+            old_rk = self.roles.pop(sid, None)
+            if old_rk is not None and self._role_to_sid.get(old_rk) == sid:
+                del self._role_to_sid[old_rk]
+            if existed:
+                self._invalidate_cache_locked()
+            if not _skip_sync:
+                rev_after = self.cstar.revision
+                if update_cstar and was_synced and rev_after == rev_before + 1:
+                    self._synced_cstar_rev = rev_after
+                else:
+                    self._sync_cstar_locked()
             return existed
 
     def retrieve(
@@ -713,7 +996,16 @@ class ExactDenseMemoryStore:
         *,
         top_k: int = 1,
         ood_threshold: Optional[float] = None,
+        use_margin_ood_gate: bool = False,
+        high_abs_thr: float = 0.56,
+        min_tie_margin: float = 0.005,
+        low_abs_thr: float = 0.35,
+        strong_margin: float = 0.008,
+        min_z_score: float = 3.0,
     ) -> List[Tuple[str, float, str]]:
+        k_req = max(0, int(top_k))
+        if k_req == 0:
+            return []
         with self._lock:
             self._sync_cstar_locked()
             if not self.vectors:
@@ -724,17 +1016,58 @@ class ExactDenseMemoryStore:
             qn = float(np.linalg.norm(q))
             if not math.isfinite(qn) or qn <= 1e-12:
                 return []
-            q64 = q / qn
-            sids = sorted(self.vectors.keys())
-            # Exact cosine on stored FP16 rows normalized by their actual stored norms (`VF-0271`)!
-            mat = np.stack([self.vectors[s] for s in sids], axis=0).astype(np.float64)
-            row_norms = np.linalg.norm(mat, axis=1)
-            safe_norms = np.where(row_norms > 1e-12, row_norms, 1.0)
-            sims = (mat @ q64) / safe_norms
+            q32 = np.asarray(q / qn, dtype=np.float32)
+            sids, unit_mat = self._get_canonical_unit_matrix_locked()
+            n_items = len(sids)
+            if n_items == 0:
+                return []
+            sims = unit_mat @ q32
+            k_need = min(n_items, max(k_req, 2 if use_margin_ood_gate else k_req))
+            if n_items > 64 and k_need < n_items:
+                cut = float(np.partition(sims, n_items - k_need)[n_items - k_need])
+                cand_idx = np.flatnonzero(sims >= cut)
+            else:
+                cand_idx = range(n_items)
+            order = sorted((int(i) for i in cand_idx), key=lambda i: (-float(sims[i]), sids[i]))
+
+            if use_margin_ood_gate:
+                top1 = float(sims[order[0]])
+                if not math.isfinite(top1):
+                    return []
+                top2 = float(sims[order[1]]) if n_items >= 2 else -1.0
+                margin = top1 - top2
+                if n_items >= 4:
+                    sims64 = sims.astype(np.float64, copy=False)
+                    med = float(np.median(sims64))
+                    mad = float(np.median(np.abs(sims64 - med)))
+                    mad_sigma = max(1.4826 * mad, 1e-6)
+                    z_top1 = (top1 - med) / mad_sigma
+                else:
+                    z_top1 = float("inf") if top1 >= float(high_abs_thr) else 0.0
+                    if n_items == 1:
+                        margin = top1
+                admitted = (
+                    (top1 >= float(high_abs_thr) and margin >= float(min_tie_margin))
+                    or (
+                        top1 >= float(low_abs_thr)
+                        and margin >= float(strong_margin)
+                        and z_top1 >= float(min_z_score)
+                    )
+                )
+                if not admitted:
+                    return []
+                item_floor = float(low_abs_thr)
+                out: List[Tuple[str, float, str]] = []
+                for idx in order[:k_req]:
+                    sc = float(sims[idx])
+                    if math.isfinite(sc) and sc >= item_floor:
+                        sid = sids[idx]
+                        out.append((sid, sc, self.answers[sid]))
+                return out
+
             thr = self.ood_threshold if ood_threshold is None else float(ood_threshold)
-            order = sorted(range(len(sids)), key=lambda i: (-float(sims[i]), sids[i]))
-            out: List[Tuple[str, float, str]] = []
-            for idx in order[: max(0, int(top_k))]:
+            out = []
+            for idx in order[:k_req]:
                 sc = float(sims[idx])
                 if math.isfinite(sc) and sc >= thr:
                     sid = sids[idx]
@@ -742,18 +1075,19 @@ class ExactDenseMemoryStore:
             return out
 
     def canonical_store_sha256(self) -> str:
+        """Order-independent streaming canonical D_serve SHA-256 (zero tombstone leakage, `Hot == Cold`)."""
         with self._lock:
             self._sync_cstar_locked()
-            entries = [
-                {
-                    "id": sid,
-                    "vec_sha": sha256_array(self.vectors[sid], normalize_signed_zero=True),
-                    "doc_sha": sha256_bytes(self.docs[sid].encode("utf-8")),
-                    "ans_sha": sha256_bytes(self.answers[sid].encode("utf-8")),
-                }
-                for sid in sorted(self.vectors.keys())
-            ]
-            return sha256_bytes(canonical_json_bytes({"dim": self.dim, "entries": entries}))
+            h = hashlib.sha256(b"JUBILEE_EXACT_DENSE_STORE_V2\x00")
+            h.update(struct.pack("<Q", int(self.dim)))
+            sids = sorted(self.vectors.keys())
+            h.update(struct.pack("<Q", len(sids)))
+            for sid in sids:
+                _sha256_update_str(h, sid)
+                _sha256_update_str(h, sha256_array(self.vectors[sid], normalize_signed_zero=True))
+                _sha256_update_str(h, sha256_bytes(self.docs[sid].encode("utf-8")))
+                _sha256_update_str(h, sha256_bytes(self.answers[sid].encode("utf-8")))
+            return h.hexdigest()
 
     def storage_bytes_breakdown(self) -> Dict[str, Any]:
         with self._lock:
@@ -795,6 +1129,7 @@ class TwoWorldHybridMemory:
         self.bm25 = ExactBM25MemoryStore(cstar=self.cstar, ood_threshold=bm25_ood_threshold)
         self.dense = ExactDenseMemoryStore(dim_e, cstar=self.cstar, ood_threshold=dense_ood_threshold)
         self.active_ids: Set[str] = set()
+        self._synced_cstar_rev: int = -1
         self._lock = threading.RLock()
 
     def __getstate__(self) -> Dict[str, Any]:
@@ -802,27 +1137,39 @@ class TwoWorldHybridMemory:
             self._sync_cstar_locked()
             st = dict(self.__dict__)
             st.pop("_lock", None)
+            st.pop("_synced_cstar_rev", None)
             st["cstar"] = self.cstar.project_serve_clone()
             return st
 
     def __setstate__(self, state: Dict[str, Any]) -> None:
         self.__dict__.update(state)
+        self._synced_cstar_rev = -1
         self._lock = threading.RLock()
 
     def _sync_cstar_locked(self) -> Tuple[int, Any, Dict[str, str]]:
         """Acquire both child locks and synchronize against ONE atomic C* live snapshot (`W02-A13-R2-F02/F03`, `W07-A48-R2-F07`)."""
         with self.bm25._lock:
             with self.dense._lock:
+                cur_rev = self.cstar.revision
+                if (
+                    cur_rev == self._synced_cstar_rev
+                    and cur_rev == self.bm25._synced_cstar_rev
+                    and cur_rev == self.dense._synced_cstar_rev
+                ):
+                    return cur_rev, self.active_ids, self.bm25.roles
                 rev, live_ids, live_roles = self.cstar.snapshot_live_roles()
                 with self.cstar._lock:
                     tomb_roles = frozenset(self.cstar.tombstoned_roles)
                 ov = (live_ids, live_roles, tomb_roles)
                 self.bm25._sync_cstar_locked(live_override=ov)
                 self.dense._sync_cstar_locked(live_override=ov)
+                self.bm25._synced_cstar_rev = rev
+                self.dense._synced_cstar_rev = rev
                 self.active_ids.intersection_update(live_ids)
                 for sid in list(self.active_ids):
                     if sid not in self.bm25.docs and sid not in self.dense.vectors:
                         self.active_ids.discard(sid)
+                self._synced_cstar_rev = rev
                 return rev, live_ids, live_roles
 
     def enroll_fact(
@@ -851,7 +1198,7 @@ class TwoWorldHybridMemory:
                     self._sync_cstar_locked()
                     if sid in self.active_ids or sid in self.bm25.docs or sid in self.dense.vectors:
                         return False
-                    if any(r == rk for r in self.bm25.roles.values()) or any(r == rk for r in self.dense.roles.values()):
+                    if rk in self.bm25._role_to_sid or rk in self.dense._role_to_sid:
                         return False
                     if check_cstar:
                         admitted, _ = self.cstar.enroll(sid, role_key=rk)
@@ -871,17 +1218,24 @@ class TwoWorldHybridMemory:
                         self.bm25.docs[sid] = str(text)
                         self.bm25.answers[sid] = str(text if answer is None else answer)
                         self.bm25.roles[sid] = rk
+                        self.bm25._role_to_sid[rk] = sid
                         self.bm25._doc_tfs[sid] = tf
                         self.bm25._doc_lens[sid] = len(toks)
                         self.bm25._total_doc_len += len(toks)
-                        for term in tf.keys():
-                            self.bm25._df[term] += 1
+                        self.bm25._add_doc_postings_locked(sid, tf)
                         if v16 is not None:
                             self.dense.vectors[sid] = v16
                             self.dense.docs[sid] = str(text)
                             self.dense.answers[sid] = str(text if answer is None else answer)
                             self.dense.roles[sid] = rk
+                            self.dense._role_to_sid[rk] = sid
+                            self.dense._invalidate_cache_locked()
                         self.active_ids.add(sid)
+                        if cstar_admitted:
+                            cur_rev = self.cstar.revision
+                            self._synced_cstar_rev = cur_rev
+                            self.bm25._synced_cstar_rev = cur_rev
+                            self.dense._synced_cstar_rev = cur_rev
                         return True
                     except Exception:
                         self.bm25.hot_excise(sid, update_cstar=False)
@@ -901,6 +1255,9 @@ class TwoWorldHybridMemory:
                                         if not claims:
                                             self.cstar.role_claims.pop(rk, None)
                                     self.cstar._revision += 1
+                        self._synced_cstar_rev = -1
+                        self.bm25._synced_cstar_rev = -1
+                        self.dense._synced_cstar_rev = -1
                         raise
 
     def hot_excise(self, item_id: str, *, update_cstar: bool = True) -> bool:
@@ -910,12 +1267,24 @@ class TwoWorldHybridMemory:
         with self._lock:
             with self.bm25._lock:
                 with self.dense._lock:
+                    rev_before = self.cstar.revision
+                    was_synced_all = (
+                        self._synced_cstar_rev == rev_before
+                        and self.bm25._synced_cstar_rev == rev_before
+                        and self.dense._synced_cstar_rev == rev_before
+                    )
                     if update_cstar:
                         self.cstar.excise(sid)
-                    rb = self.bm25.hot_excise(sid, update_cstar=False)
-                    rd = self.dense.hot_excise(sid, update_cstar=False)
+                    rb = self.bm25.hot_excise(sid, update_cstar=False, _skip_sync=True)
+                    rd = self.dense.hot_excise(sid, update_cstar=False, _skip_sync=True)
                     self.active_ids.discard(sid)
-                    self._sync_cstar_locked()
+                    rev_after = self.cstar.revision
+                    if update_cstar and was_synced_all and rev_after == rev_before + 1:
+                        self._synced_cstar_rev = rev_after
+                        self.bm25._synced_cstar_rev = rev_after
+                        self.dense._synced_cstar_rev = rev_after
+                    else:
+                        self._sync_cstar_locked()
                     return bool(rb or rd)
 
     def retrieve(
@@ -947,33 +1316,101 @@ class TwoWorldHybridMemory:
                     b_hits = self.bm25.retrieve(query, top_k=top_k)
                     return [(sid, sc, ans, "bm25") for sid, sc, ans in b_hits]
 
+    def retrieve_dual_rrf(
+        self,
+        query: str,
+        *,
+        query_embedding: Optional[np.ndarray] = None,
+        top_k: int = 3,
+        candidate_k: int = 10,
+        rrf_k: float = 60.0,
+        bm25_ood_threshold: Optional[float] = None,
+        use_margin_ood_gate: bool = True,
+        high_abs_thr: float = 0.56,
+        min_tie_margin: float = 0.005,
+        low_abs_thr: float = 0.35,
+        strong_margin: float = 0.008,
+        min_z_score: float = 3.0,
+        require_structured_id_hit: bool = True,
+    ) -> List[Tuple[str, float, str, str]]:
+        """Order-invariant dual-view RRF retrieval (ExactBM25 + Epoch-Cached ExactDense w/ Margin/Z-Score OOD & Structured-ID Guard)."""
+        k_req = max(0, int(top_k))
+        if k_req == 0:
+            return []
+        cand_k = max(k_req, int(candidate_k))
+        rk_val = float(rrf_k)
+        with self._lock:
+            with self.bm25._lock:
+                with self.dense._lock:
+                    self._sync_cstar_locked()
+                    if require_structured_id_hit:
+                        sids_in_q = extract_structured_ids(query)
+                        if sids_in_q and not any(self.bm25._df.get(cid, 0) > 0 for cid in sids_in_q):
+                            return []
+                    b_hits = self.bm25.retrieve(
+                        query,
+                        top_k=cand_k,
+                        ood_threshold=bm25_ood_threshold,
+                        require_structured_id_hit=require_structured_id_hit,
+                    )
+                    d_hits: List[Tuple[str, float, str]] = []
+                    if query_embedding is not None:
+                        d_hits = self.dense.retrieve(
+                            query_embedding,
+                            top_k=cand_k,
+                            use_margin_ood_gate=use_margin_ood_gate,
+                            high_abs_thr=high_abs_thr,
+                            min_tie_margin=min_tie_margin,
+                            low_abs_thr=low_abs_thr,
+                            strong_margin=strong_margin,
+                            min_z_score=min_z_score,
+                        )
+                    if not b_hits and not d_hits:
+                        return []
+                    rrf_scores: Dict[str, float] = {}
+                    ans_map: Dict[str, str] = {}
+                    src_flags: Dict[str, int] = {}
+                    for rank, (sid, _sc, ans) in enumerate(b_hits, 1):
+                        rrf_scores[sid] = rrf_scores.get(sid, 0.0) + 1.0 / (rk_val + float(rank))
+                        ans_map[sid] = ans
+                        src_flags[sid] = src_flags.get(sid, 0) | 1
+                    for rank, (sid, _sc, ans) in enumerate(d_hits, 1):
+                        rrf_scores[sid] = rrf_scores.get(sid, 0.0) + 1.0 / (rk_val + float(rank))
+                        ans_map[sid] = ans
+                        src_flags[sid] = src_flags.get(sid, 0) | 2
+                    ranked = sorted(rrf_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:k_req]
+                    out: List[Tuple[str, float, str, str]] = []
+                    for sid, sc in ranked:
+                        fl = src_flags[sid]
+                        src = "dual_rrf" if fl == 3 else ("bm25" if fl == 1 else "dense")
+                        out.append((sid, sc, ans_map[sid], src))
+                    return out
+
+    def _canonical_digest_locked(self) -> str:
+        h = hashlib.sha256(b"JUBILEE_TWO_WORLD_HYBRID_V2\x00")
+        sids = sorted(self.active_ids)
+        h.update(struct.pack("<Q", len(sids)))
+        for sid in sids:
+            _sha256_update_str(h, sid)
+        _sha256_update_str(h, self.bm25.canonical_store_sha256())
+        _sha256_update_str(h, self.dense.canonical_store_sha256())
+        return h.hexdigest()
+
     def canonical_digest(self) -> str:
-        """Compute ONE epoch-consistent digest over active_ids, BM25, and Dense (retries if peer C* changes mid-read)."""
+        """Compute ONE epoch-consistent streaming digest over active_ids, BM25, and Dense (retries if peer C* changes mid-read)."""
         for _ in range(16):
             with self._lock:
                 with self.bm25._lock:
                     with self.dense._lock:
                         rev1, _live1, _ = self._sync_cstar_locked()
-                        payload = {
-                            "active_ids": sorted(self.active_ids),
-                            "bm25_sha": self.bm25.canonical_store_sha256(),
-                            "dense_sha": self.dense.canonical_store_sha256(),
-                        }
+                        dig = self._canonical_digest_locked()
                         if self.cstar.revision == rev1:
-                            return sha256_bytes(canonical_json_bytes(payload))
+                            return dig
         with self._lock:
             with self.bm25._lock:
                 with self.dense._lock:
                     self._sync_cstar_locked()
-                    return sha256_bytes(
-                        canonical_json_bytes(
-                            {
-                                "active_ids": sorted(self.active_ids),
-                                "bm25_sha": self.bm25.canonical_store_sha256(),
-                                "dense_sha": self.dense.canonical_store_sha256(),
-                            }
-                        )
-                    )
+                    return self._canonical_digest_locked()
 
     def storage_bytes_breakdown(self) -> Dict[str, Any]:
         with self._lock:

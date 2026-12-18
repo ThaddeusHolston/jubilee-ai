@@ -797,7 +797,7 @@ from .planetary_generations_v10 import (
     LinearPortGenerationTransporter,
 )
 
-__version__ = "10.0.0"
+__version__ = "10.1.0"
 
 _LAZY_TORCH_EXPORTS = {
     "fused_mw_e5": (".mw_e5_triton_nccl", "fused_mw_e5"),
