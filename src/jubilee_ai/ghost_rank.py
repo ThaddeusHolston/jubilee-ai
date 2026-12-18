@@ -30,10 +30,11 @@ Zero `assert` statements (`python -O -B` safe). Pure NumPy + stdlib runtime.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from itertools import permutations
 from math import isqrt
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -671,6 +672,304 @@ class GhostCalibration:
 
 Calibration = GhostCalibration
 
+
+# ---------------------------------------------------------------------------
+# Zero-Label Deterministic View-0 Subject Extraction & Symmetric Two-View Builder
+# ---------------------------------------------------------------------------
+
+_SENTENCE_LEAD_STOP = frozenset(
+    {
+        "a", "about", "after", "all", "an", "and", "any", "are", "as", "at",
+        "be", "before", "between", "by", "can", "concerning", "could", "describe",
+        "did", "do", "does", "during", "each", "every", "explain", "find", "for",
+        "from", "give", "has", "have", "how", "identify", "if", "in", "into", "is",
+        "it", "its", "list", "may", "might", "must", "no", "not", "of", "on", "or",
+        "our", "please", "provide", "regarding", "select", "shall", "should", "show",
+        "tell", "that", "the", "their", "there", "these", "they", "this", "those",
+        "through", "to", "under", "was", "we", "were", "what", "when", "where",
+        "which", "while", "who", "whom", "whose", "why", "will", "with", "within",
+        "would", "your",
+    }
+)
+
+_SPAN_CONNECTORS = frozenset({"of", "de", "la", "du", "van", "von", "and", "&"})
+
+_LOWERCASE_STOP = _SENTENCE_LEAD_STOP | frozenset(
+    {
+        "after-hours", "alert", "alerts", "answer", "answers", "assigned", "been",
+        "being", "business", "center", "centers", "desk", "desks", "direct",
+        "directed", "dispatch", "dispatches", "emergencies", "emergency",
+        "escalation", "escalations", "get", "gets", "go", "goes", "handle",
+        "handles", "handled", "hours", "hub", "hubs", "incident", "incidents",
+        "info", "information", "location", "locations", "manage", "managed",
+        "manages", "night", "nighttime", "notice", "notices", "notification",
+        "notifications", "office", "offices", "operational", "overnight",
+        "protocol", "protocols", "receive", "receives", "received", "record",
+        "records", "regional", "route", "routed", "routes", "routing", "sector",
+        "send", "sends", "sent", "status", "system", "urgent", "value",
+    }
+)
+
+_PREP_ENTITY_RE = re.compile(
+    r"\b(?:for|at|of|from|regarding|concerning|about|within)\s+"
+    r"(?:the\s+|a\s+|an\s+)?"
+    r"([a-z0-9][a-z0-9'\-]*(?:\s+[a-z0-9][a-z0-9'\-]*){1,5})",
+    re.IGNORECASE,
+)
+
+_LOWER_VERB_BOUNDARY = frozenset(
+    {
+        "are", "be", "can", "could", "did", "directed", "do", "does", "get",
+        "gets", "go", "goes", "had", "handle", "handled", "handles", "has",
+        "have", "is", "located", "managed", "manages", "may", "might", "must",
+        "receive", "receives", "routed", "routes", "send", "sends", "sent",
+        "should", "stored", "was", "were", "will", "would",
+    }
+)
+
+_WORD_TOKEN_RE = re.compile(r"[A-Za-z][A-Za-z0-9'\-\.&]*")
+_PLACEHOLDER_RE = re.compile(r"\[(?:VALUE|ENTITY)\]")
+
+
+def _is_capitalized_entity_token(tok: str) -> bool:
+    clean = tok.rstrip(".,;:?!'\")")
+    if not clean:
+        return False
+    return clean[0].isupper() and any(ch.isalpha() for ch in clean)
+
+
+def extract_prose_subject(text: str) -> str:
+    """Deterministically extract the primary named prose subject phrase (zero-label).
+
+    Order-independent and pure-stdlib. Returns ``""`` on generic boilerplate prompts
+    that contain no specific entity subject (so guard prompts cleanly calibrate hubs).
+    """
+    if type(text) is not str:
+        raise ValueError("text must be str")
+    cleaned = _PLACEHOLDER_RE.sub(" ", text).strip()
+    if not cleaned:
+        return ""
+
+    # 1. Scan maximal capitalized proper-noun spans (excluding sentence-initial stop words).
+    tokens = list(_WORD_TOKEN_RE.finditer(cleaned))
+    spans: List[Tuple[int, int, int, int, str]] = []  # (word_cnt, non_start, char_len, -pos, phrase)
+    n_tok = len(tokens)
+    i = 0
+    while i < n_tok:
+        m = tokens[i]
+        tok = m.group(0).rstrip(".,;:?!")
+        low = tok.lower()
+        at_sent_start = i == 0 or bool(re.search(r"[.?!]\s*$", cleaned[: m.start()]))
+        if not _is_capitalized_entity_token(tok) or (at_sent_start and low in _SENTENCE_LEAD_STOP):
+            i += 1
+            continue
+
+        # Extend span across consecutive capitalized tokens (and single internal connectors).
+        start_char = m.start()
+        end_char = m.start() + len(tok)
+        word_count = 1
+        j = i + 1
+        while j < n_tok:
+            gap = cleaned[tokens[j - 1].end() : tokens[j].start()]
+            if any(ch in gap for ch in ".?!,;:\n()[]"):
+                break
+            nxt = tokens[j].group(0).rstrip(".,;:?!")
+            nxt_low = nxt.lower()
+            if _is_capitalized_entity_token(nxt) and nxt_low not in _SENTENCE_LEAD_STOP:
+                end_char = tokens[j].start() + len(nxt)
+                word_count += 1
+                j += 1
+            elif (
+                nxt_low in _SPAN_CONNECTORS
+                and j + 1 < n_tok
+                and not any(ch in cleaned[tokens[j].end() : tokens[j + 1].start()] for ch in ".?!,;:\n()[]")
+                and _is_capitalized_entity_token(tokens[j + 1].group(0).rstrip(".,;:?!"))
+            ):
+                j += 1
+                nxt2 = tokens[j].group(0).rstrip(".,;:?!")
+                end_char = tokens[j].start() + len(nxt2)
+                word_count += 1
+                j += 1
+            else:
+                break
+
+        phrase = cleaned[start_char:end_char].strip(" .,;:?!\"'()[]")
+        if phrase and phrase.lower() not in _SENTENCE_LEAD_STOP:
+            # Prefer multi-word spans, non-sentence-start spans, longer spans, earlier occurrence
+            spans.append((word_count, 0 if at_sent_start else 1, len(phrase), -start_char, phrase))
+        i = j
+
+    if spans:
+        spans.sort(reverse=True)
+        best_wc, best_non_start, _, _, best_phrase = spans[0]
+        # Accept any multi-word proper noun, OR any mid-sentence capitalized proper noun
+        if best_wc >= 2 or best_non_start == 1:
+            return best_phrase
+        # Single sentence-initial capitalized word only if not boilerplate
+        if best_phrase.lower() not in _LOWERCASE_STOP:
+            return best_phrase
+
+    # 2. Deterministic fallback for all-lowercase prose queries: extract noun phrase
+    #    after an entity preposition up to the next finite verb / clause boundary.
+    best_lower = ""
+    best_lower_score = (0, 0)
+    for m in _PREP_ENTITY_RE.finditer(cleaned):
+        raw_words = m.group(1).split()
+        kept: List[str] = []
+        for w in raw_words:
+            wl = w.lower().strip(".,;:?!")
+            if wl in _LOWER_VERB_BOUNDARY:
+                break
+            kept.append(w.strip(".,;:?!"))
+        while kept and kept[-1].lower() in _SENTENCE_LEAD_STOP:
+            kept.pop()
+        non_stop = [w for w in kept if w.lower() not in _LOWERCASE_STOP]
+        if len(kept) >= 2 and len(non_stop) >= 2:
+            cand = " ".join(kept)
+            score = (len(non_stop), len(cand))
+            if score > best_lower_score:
+                best_lower_score = score
+                best_lower = cand
+    return best_lower
+
+
+def make_subject_masked_shell(
+    text: str,
+    subject: str,
+    placeholder: str = "[ENTITY]",
+) -> str:
+    """Replace occurrences of ``subject`` in ``text`` with ``placeholder`` (deterministic).
+
+    Returns ``""`` when ``subject`` is empty or not present in ``text``.
+    """
+    if type(text) is not str or type(subject) is not str or type(placeholder) is not str:
+        raise ValueError("text, subject, and placeholder must be str")
+    subj = subject.strip()
+    if not subj or not placeholder:
+        return ""
+    pattern = re.compile(r"(?<!\w)" + re.escape(subj) + r"(?!\w)", re.IGNORECASE)
+    replaced, count = pattern.subn(placeholder, text)
+    if count == 0 or replaced == text:
+        return ""
+    return replaced
+
+
+def build_owner_probe_text(masked_text: str, *, subject: Optional[str] = None) -> str:
+    """Build a canonical domain-agnostic question-side owner probe ``H_i`` from a masked source.
+
+    Matches D02 GhostRank's conformal calibration formulation (question-form owner probe
+    constructed solely from survivor ``i``'s masked record without using any answer tokens or
+    evaluation query templates).
+    """
+    if type(masked_text) is not str or not masked_text.strip():
+        raise ValueError("nonempty masked_text str required")
+    subj = subject.strip() if subject is not None else extract_prose_subject(masked_text)
+    if not subj:
+        return masked_text
+    return f"What record applies to {subj}?"
+
+
+def build_two_view_texts(
+    text: str,
+    *,
+    subject: Optional[str] = None,
+    answer_span: Optional[Tuple[int, int]] = None,
+    value_placeholder: str = "[VALUE]",
+    entity_placeholder: str = "[ENTITY]",
+) -> Tuple[str, str, str]:
+    """Build matched, leak-free ``(view0_subject, view1_full, view1_shell)`` text triples.
+
+    - If ``answer_span=(start, stop)`` is supplied (document/probe side), masks out the
+      answer value FIRST so answer tokens never leak into View-0 or View-1.
+    - View-0 aligns documents, owner probes, and queries strictly in the extracted subject
+      embedding space.
+    - View-1 subtracts each sentence's own subject-masked shell ``text.replace(subject, '[ENTITY]')``
+      so both query phrasing AND document-specific domain boilerplate cancel out cleanly.
+    - Generic boilerplate prompts without a named subject return ``(base_text, base_text, "")``.
+    """
+    if type(text) is not str or not text.strip():
+        raise ValueError("nonempty text str required")
+    base = text
+    if answer_span is not None:
+        start, stop = answer_span
+        if type(start) is not int or type(stop) is not int or not 0 <= start < stop <= len(text):
+            raise ValueError("invalid answer_span")
+        base = text[:start] + value_placeholder + text[stop:]
+
+    subj = subject.strip() if subject is not None else extract_prose_subject(base)
+    if not subj:
+        return base, base, ""
+    shell = make_subject_masked_shell(base, subj, entity_placeholder)
+    return subj, base, shell
+
+
+def encode_two_view_q15(
+    embed_fn: Callable[[Sequence[str]], Any],
+    texts: Sequence[str],
+    *,
+    subjects: Optional[Sequence[Optional[str]]] = None,
+    answer_spans: Optional[Sequence[Optional[Tuple[int, int]]]] = None,
+    value_placeholder: str = "[VALUE]",
+    entity_placeholder: str = "[ENTITY]",
+) -> np.ndarray:
+    """Batch-encode prose texts into exact Q15 two-view arrays ``(N, 2, dim)`` via ``embed_fn``.
+
+    Deduplicates all unique strings in sorted canonical order so batch encoding is 100%
+    deterministic and ``Hot == Cold`` invariant regardless of input ordering.
+    """
+    n = len(texts)
+    if n == 0:
+        raise ValueError("texts must be nonempty")
+    if subjects is not None and len(subjects) != n:
+        raise ValueError("subjects length must match texts length")
+    if answer_spans is not None and len(answer_spans) != n:
+        raise ValueError("answer_spans length must match texts length")
+
+    triples: List[Tuple[str, str, str]] = []
+    uniq_set: set[str] = set()
+    for i, txt in enumerate(texts):
+        s_i = None if subjects is None else subjects[i]
+        sp_i = None if answer_spans is None else answer_spans[i]
+        v0, v1_full, v1_shell = build_two_view_texts(
+            txt,
+            subject=s_i,
+            answer_span=sp_i,
+            value_placeholder=value_placeholder,
+            entity_placeholder=entity_placeholder,
+        )
+        triples.append((v0, v1_full, v1_shell))
+        uniq_set.add(v0)
+        uniq_set.add(v1_full)
+        if v1_shell:
+            uniq_set.add(v1_shell)
+
+    uniq_sorted = sorted(uniq_set)
+    emb_mat = np.asarray(embed_fn(uniq_sorted))
+    if emb_mat.ndim != 2 or emb_mat.shape[0] != len(uniq_sorted):
+        raise ValueError("embed_fn must return 2D array with shape (len(texts), dim)")
+    dim = int(emb_mat.shape[1])
+    if not 1 <= dim <= MAX_DIM:
+        raise ValueError("invalid embedding dimension")
+    if emb_mat.dtype not in (np.dtype("float32"), np.dtype("float64")):
+        emb_mat = emb_mat.astype(np.float64)
+    emb_map: Dict[str, np.ndarray] = {s: emb_mat[idx] for idx, s in enumerate(uniq_sorted)}
+
+    out = np.empty((n, 2, dim), dtype="<i2")
+    for i, (v0, v1_full, v1_shell) in enumerate(triples):
+        out[i, 0] = lattice(emb_map[v0])
+        if v1_shell:
+            e_full = emb_map[v1_full]
+            e_shell = emb_map[v1_shell]
+            if not np.array_equal(e_full, e_shell):
+                out[i, 1] = lattice((e_full, e_shell))
+            else:
+                out[i, 1] = lattice(e_full)
+        else:
+            out[i, 1] = lattice(emb_map[v1_full])
+    out.setflags(write=False)
+    return out
+
+
 __all__ = [
     "Q",
     "NEG",
@@ -688,4 +987,9 @@ __all__ = [
     "SingletonMax",
     "GhostCalibration",
     "Calibration",
+    "extract_prose_subject",
+    "make_subject_masked_shell",
+    "build_owner_probe_text",
+    "build_two_view_texts",
+    "encode_two_view_q15",
 ]

@@ -250,6 +250,176 @@ def chord_bound(a: int, c: int, q2: int, r2: int, lo: int, hi: int) -> int:
 chord = chord_bound
 
 
+def block_chord_bound(
+    angles: Sequence[int],
+    norms: Sequence[int],
+    q2s: Sequence[int],
+    r2s: Sequence[int],
+    los: Sequence[int],
+    his: Sequence[int],
+) -> int:
+    """Exact integer multi-block Cauchy-Schwarz upper bound over disjoint coordinate blocks.
+
+    Summing ``chord_bound`` across disjoint coordinate blocks ``0..B-1`` yields a provably
+    sound exact integer upper bound on ``q @ x`` (verified by ``block_chord_sum`` in
+    ``lean/JubileeChordD01.lean``).
+    """
+    n_blk = len(angles)
+    if (
+        n_blk == 0
+        or len(norms) != n_blk
+        or len(q2s) != n_blk
+        or len(r2s) != n_blk
+        or len(los) != n_blk
+        or len(his) != n_blk
+    ):
+        raise ValueError("all block parameter sequences must have matching positive length")
+    total = 0
+    for b in range(n_blk):
+        c_b = int(norms[b])
+        q2_b = int(q2s[b])
+        r2_b = int(r2s[b])
+        if c_b > 0:
+            total += chord_bound(int(angles[b]), c_b, q2_b, r2_b, int(los[b]), int(his[b]))
+        else:
+            total += math.isqrt(q2_b * r2_b)
+    return total
+
+
+def prefix_tail_bound(head_dot: int, q_tail_r2: int, x_tail_r2: int) -> int:
+    """Exact integer prefix-tail Cauchy-Schwarz bound ``head_dot + isqrt(q_tail_r2 * x_tail_r2)``.
+
+    Verified by ``prefix_tail_bound`` in ``lean/JubileeChordD01.lean``.
+    """
+    if q_tail_r2 < 0 or x_tail_r2 < 0:
+        raise ValueError("squared tail norms must be non-negative")
+    return int(head_dot) + math.isqrt(int(q_tail_r2) * int(x_tail_r2))
+
+
+def hi8_chord_bound(
+    coarse_dot: int,
+    shift_x: int,
+    shift_q: int,
+    eq2: int,
+    h2x: int,
+    q2: int,
+    ex2: int,
+) -> int:
+    """Exact integer shift-adaptive ``int8`` high-byte Cauchy-Schwarz upper bound.
+
+    For decompositions ``x = (h_x << shift_x) + r_x`` and ``q = (h_q << shift_q) + r_q``,
+    ``q @ x <= ((h_q @ h_x) << (shift_x + shift_q)) + (isqrt(eq2 * h2x) << shift_x) + isqrt(q2 * ex2)``
+    (verified by ``hi8_shift_bound`` in ``lean/JubileeChordD01.lean``).
+    """
+    if shift_x < 0 or shift_q < 0 or eq2 < 0 or h2x < 0 or q2 < 0 or ex2 < 0:
+        raise ValueError("shifts and squared norms must be non-negative")
+    return (
+        (int(coarse_dot) << (shift_x + shift_q))
+        + (math.isqrt(int(eq2) * int(h2x)) << shift_x)
+        + math.isqrt(int(q2) * int(ex2))
+    )
+
+
+def _pick_hi8_shift(mat_i16: np.ndarray) -> int:
+    """Deterministically choose the tightest shift s in {5, 6, 7, 8} keeping |hi8| <= 127."""
+    if mat_i16.size == 0:
+        return 8
+    mabs = int(np.abs(mat_i16.astype(np.int32)).max())
+    for s in (5, 6, 7, 8):
+        if ((mabs + (1 << (s - 1))) >> s) <= 127:
+            return s
+    return 8
+
+
+def _pack_hi8_matrix(mat_i16: np.ndarray) -> Tuple[int, np.ndarray, np.ndarray, np.ndarray]:
+    """Pack Q15 int16 matrix (N, d) into exact shift-adaptive int8 hi + exact residual norms."""
+    s = _pick_hi8_shift(mat_i16)
+    half = 1 << (s - 1)
+    m32 = mat_i16.astype(np.int32)
+    h8 = np.clip((m32 + half) >> s, -127, 127).astype(np.int8)
+    rem = m32 - (h8.astype(np.int32) << s)
+    rem64 = rem.astype(np.int64)
+    h64 = h8.astype(np.int64)
+    e2 = np.einsum("ij,ij->i", rem64, rem64)
+    h2 = np.einsum("ij,ij->i", h64, h64)
+    return s, h8, e2, h2
+
+
+def _make_block_slices(dim: int, n_blocks: int) -> Tuple[Tuple[int, int], ...]:
+    if type(n_blocks) is not int or not 1 <= n_blocks <= dim:
+        raise ValueError(f"n_blocks must be int in [1, {dim}]")
+    base = dim // n_blocks
+    extra = dim % n_blocks
+    slices: List[Tuple[int, int]] = []
+    pos = 0
+    for b in range(n_blocks):
+        w = base + (1 if b < extra else 0)
+        slices.append((pos, pos + w))
+        pos += w
+    return tuple(slices)
+
+
+def make_epoch0_public_basis(
+    public_anchor_embeddings: Any,
+    *,
+    dim: Optional[int] = None,
+    n_poles: int = 128,
+    subspace_dim: int = 64,
+    seed: int = 0,
+    skip_mean_axis: bool = True,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Build a 100% corpus-independent Epoch-0 orthonormal basis + balanced subspace poles.
+
+    Computes a sign-canonicalized full SVD right-singular basis ``V^T`` strictly from
+    Epoch-0 public concept embeddings (never touching any enrolled or deleted corpus
+    record), preserving exact ``Hot == Cold`` (``DelSHA == 0``). Places ``n_poles``
+    balanced antipodal orthonormal poles inside the centered top-``subspace_dim`` rotated
+    subspace (skipping the anisotropic mean cone coordinate 0 by default when
+    ``skip_mean_axis=True`` and ``subspace_dim < dim``) so cells remain load-balanced
+    on anisotropic transformer embeddings like ``BGE-M3``.
+
+    Returns ``(basis_f64, poles_i16)`` (both immutable read-only arrays).
+    """
+    arr = np.asarray(public_anchor_embeddings, dtype=np.float64)
+    if arr.ndim != 2 or arr.shape[0] < 1 or not np.isfinite(arr).all():
+        raise ValueError("public_anchor_embeddings must be a finite 2D array (M, dim)")
+    d = int(arr.shape[1]) if dim is None else dim
+    if type(d) is not int or not 1 <= d <= MAX_DIM or arr.shape[1] != d:
+        raise ValueError("invalid dimension")
+    if type(n_poles) is not int or n_poles < 1:
+        raise ValueError("n_poles must be positive int")
+    if type(subspace_dim) is not int or not 1 <= subspace_dim <= d:
+        raise ValueError(f"subspace_dim must be int in [1, {d}]")
+    if type(seed) is not int:
+        raise ValueError("seed must be int")
+    if type(skip_mean_axis) is not bool:
+        raise ValueError("skip_mean_axis must be bool")
+
+    # Row-normalize public anchors before SVD so every anchor has unit weight
+    row_norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    valid = row_norms[:, 0] > 0.0
+    if not bool(np.any(valid)):
+        raise ValueError("public_anchor_embeddings must contain at least one nonzero row")
+    normed = arr[valid] / row_norms[valid]
+
+    _, _, vt = np.linalg.svd(normed, full_matrices=True)
+    # Canonicalize each row sign by largest-magnitude coordinate for cross-platform determinism
+    basis = np.array(vt, dtype=np.float64, order="C", copy=True)
+    for row_idx in range(d):
+        piv = int(np.argmax(np.abs(basis[row_idx])))
+        if basis[row_idx, piv] < 0.0:
+            basis[row_idx] = -basis[row_idx]
+    basis.setflags(write=False)
+
+    # Place balanced antipodal poles orthogonal to the mean cone (axis 0) when possible
+    offset = 1 if (skip_mean_axis and subspace_dim < d) else 0
+    sub_poles = make_epoch0_poles(subspace_dim, n_poles, seed=seed)
+    full_poles = np.zeros((n_poles, d), dtype=np.int16)
+    full_poles[:, offset : offset + subspace_dim] = sub_poles
+    full_poles.setflags(write=False)
+    return basis, full_poles
+
+
 def make_epoch0_poles(dim: int, n_poles: int, seed: int = 0) -> np.ndarray:
     """Deterministically generate ``n_poles`` antipodal orthonormal Epoch-0 Q15 poles.
 
@@ -887,6 +1057,9 @@ class _FixedAnchorItem:
     cell: int
     projection: int
     r2: int
+    blk_projs: Optional[Tuple[int, ...]] = None
+    blk_r2s: Optional[Tuple[int, ...]] = None
+    tail_r2: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -897,6 +1070,12 @@ class _SlabBlock:
     max_p: int
     max_r2: int
     min_sid: str
+    blk_min_p: Optional[Tuple[int, ...]] = None
+    blk_max_p: Optional[Tuple[int, ...]] = None
+    blk_max_r2: Optional[Tuple[int, ...]] = None
+    head_lo: Optional[np.ndarray] = None
+    head_hi: Optional[np.ndarray] = None
+    max_tail_r2: int = 0
 
 
 @dataclass(slots=True, frozen=True)
@@ -909,6 +1088,21 @@ class _CellSlab:
     max_r2: int
     min_sid: str
     blocks: Tuple[_SlabBlock, ...]
+    blk_min_p: Optional[Tuple[int, ...]] = None
+    blk_max_p: Optional[Tuple[int, ...]] = None
+    blk_max_r2: Optional[Tuple[int, ...]] = None
+    head_lo: Optional[np.ndarray] = None
+    head_hi: Optional[np.ndarray] = None
+    max_tail_r2: int = 0
+    head_f64: Optional[np.ndarray] = None
+    tail_i16: Optional[np.ndarray] = None
+    tail_r2: Optional[np.ndarray] = None
+    sqrt_tail_r2: Optional[np.ndarray] = None
+    hi8_shift: int = 8
+    hi8_f32: Optional[np.ndarray] = None
+    hi8_e2: Optional[np.ndarray] = None
+    hi8_sqrt_e2: Optional[np.ndarray] = None
+    hi8_sqrt_h2: Optional[np.ndarray] = None
 
 
 def _merge_block_scores(
@@ -974,6 +1168,10 @@ class FixedAnchorChordIndex:
         poles_prequantized: bool = False,
         cstar: Optional[CStarTwoPhaseSemilattice] = None,
         block_size: int = DEFAULT_SLAB_BLOCK_SIZE,
+        basis: Optional[Any] = None,
+        n_blocks: int = 1,
+        prefix_dim: Optional[int] = None,
+        use_hi8_filter: bool = False,
     ) -> None:
         if type(dim) is not int or not 1 <= dim <= MAX_DIM:
             raise ValueError("dim must be int in [1, 65536]")
@@ -981,9 +1179,31 @@ class FixedAnchorChordIndex:
             raise ValueError("block_size must be positive int")
         if type(poles_prequantized) is not bool:
             raise ValueError("poles_prequantized must be bool")
+        if type(use_hi8_filter) is not bool:
+            raise ValueError("use_hi8_filter must be bool")
+        if prefix_dim is not None and (type(prefix_dim) is not int or not 1 <= prefix_dim < dim):
+            raise ValueError(f"prefix_dim must be int in [1, {dim - 1}] or None")
 
         self.dim = dim
         self._block_size = block_size
+        self._n_blocks = n_blocks
+        self._block_slices: Tuple[Tuple[int, int], ...] = _make_block_slices(dim, n_blocks)
+        self._prefix_dim: Optional[int] = prefix_dim
+        self._use_hi8_filter: bool = use_hi8_filter
+
+        if basis is not None:
+            b_arr = np.asarray(basis, dtype=np.float64)
+            if b_arr.ndim != 2 or b_arr.shape != (dim, dim) or not np.isfinite(b_arr).all():
+                raise ValueError(f"basis must be a finite 2D array of shape ({dim}, {dim})")
+            b_clean = np.array(b_arr, dtype=np.float64, order="C", copy=True)
+            b_clean.setflags(write=False)
+            self._basis_f64: Optional[np.ndarray] = b_clean
+            b_t = np.ascontiguousarray(b_clean.T, dtype=np.float64)
+            b_t.setflags(write=False)
+            self._basis_t_f64: Optional[np.ndarray] = b_t
+        else:
+            self._basis_f64 = None
+            self._basis_t_f64 = None
 
         if poles is None:
             q_poles = make_epoch0_poles(dim, n_poles, seed=seed)
@@ -1020,6 +1240,21 @@ class FixedAnchorChordIndex:
         self._pole_norms: Tuple[int, ...] = tuple(
             dot_q15(self.poles[j], self.poles[j]) for j in range(len(self.poles))
         )
+        if n_blocks > 1:
+            self._pole_blk_norms: Optional[Tuple[Tuple[int, ...], ...]] = tuple(
+                tuple(
+                    dot_q15(self.poles[j, lo:hi], self.poles[j, lo:hi])
+                    for lo, hi in self._block_slices
+                )
+                for j in range(len(self.poles))
+            )
+            self._poles_blk_f64: Optional[Tuple[np.ndarray, ...]] = tuple(
+                np.ascontiguousarray(self._poles_f64[:, lo:hi], dtype=np.float64)
+                for lo, hi in self._block_slices
+            )
+        else:
+            self._pole_blk_norms = None
+            self._poles_blk_f64 = None
         self.cstar: CStarTwoPhaseSemilattice = (
             CStarTwoPhaseSemilattice() if cstar is None else cstar
         )
@@ -1037,6 +1272,30 @@ class FixedAnchorChordIndex:
     @property
     def n_poles(self) -> int:
         return len(self.poles)
+
+    @property
+    def n_blocks(self) -> int:
+        return self._n_blocks
+
+    @property
+    def prefix_dim(self) -> Optional[int]:
+        return self._prefix_dim
+
+    def _transform_single(self, vec: Any) -> Any:
+        if self._basis_t_f64 is None:
+            return vec
+        arr = np.asarray(vec, dtype=np.float64).reshape(-1)
+        if arr.size != self.dim or not np.isfinite(arr).all():
+            raise ValueError("invalid embedding")
+        return arr @ self._basis_t_f64
+
+    def _transform_batch(self, vecs: np.ndarray) -> np.ndarray:
+        if self._basis_t_f64 is None:
+            return vecs
+        arr = np.asarray(vecs, dtype=np.float64)
+        if arr.ndim != 2 or arr.shape[1] != self.dim or not np.isfinite(arr).all():
+            raise ValueError("invalid batch embeddings")
+        return arr @ self._basis_t_f64
 
     def __len__(self) -> int:
         with self._lock, self.cstar._lock:
@@ -1086,10 +1345,97 @@ class FixedAnchorChordIndex:
         max_r2 = max(it.r2 for it in ordered)
         min_sid = min(sids)
 
+        use_blk = self._n_blocks > 1
+        pdim = self._prefix_dim
+        if use_blk:
+            cell_blk_min_p: Optional[Tuple[int, ...]] = tuple(
+                min(it.blk_projs[b] for it in ordered)  # type: ignore[index]
+                for b in range(self._n_blocks)
+            )
+            cell_blk_max_p: Optional[Tuple[int, ...]] = tuple(
+                max(it.blk_projs[b] for it in ordered)  # type: ignore[index]
+                for b in range(self._n_blocks)
+            )
+            cell_blk_max_r2: Optional[Tuple[int, ...]] = tuple(
+                max(it.blk_r2s[b] for it in ordered)  # type: ignore[index]
+                for b in range(self._n_blocks)
+            )
+        else:
+            cell_blk_min_p = None
+            cell_blk_max_p = None
+            cell_blk_max_r2 = None
+
+        if pdim is not None:
+            head_i16 = vecs[:, :pdim]
+            head_f64: Optional[np.ndarray] = np.ascontiguousarray(head_i16, dtype=np.float64)
+            head_f64.setflags(write=False)
+            tail_i16: Optional[np.ndarray] = np.ascontiguousarray(vecs[:, pdim:], dtype=np.int16)
+            tail_i16.setflags(write=False)
+            tail_r2_arr = np.array([it.tail_r2 for it in ordered], dtype=np.int64)
+            tail_r2_arr.setflags(write=False)
+            sqrt_tail_arr = np.sqrt(tail_r2_arr.astype(np.float64))
+            sqrt_tail_arr.setflags(write=False)
+            cell_head_lo: Optional[np.ndarray] = head_i16.min(axis=0).astype(np.int64)
+            cell_head_hi: Optional[np.ndarray] = head_i16.max(axis=0).astype(np.int64)
+            cell_head_lo.setflags(write=False)
+            cell_head_hi.setflags(write=False)
+            cell_max_tail_r2 = int(tail_r2_arr.max())
+        else:
+            head_f64 = None
+            tail_i16 = None
+            tail_r2_arr = None
+            sqrt_tail_arr = None
+            cell_head_lo = None
+            cell_head_hi = None
+            cell_max_tail_r2 = 0
+
+        if self._use_hi8_filter and self.dim <= 1024:
+            hi8_shift, h8, e2_arr, h2_arr = _pack_hi8_matrix(vecs)
+            hi8_f32: Optional[np.ndarray] = np.ascontiguousarray(h8, dtype=np.float32)
+            hi8_f32.setflags(write=False)
+            e2_arr.setflags(write=False)
+            hi8_sqrt_e2: Optional[np.ndarray] = np.sqrt(e2_arr.astype(np.float64))
+            hi8_sqrt_e2.setflags(write=False)
+            hi8_sqrt_h2: Optional[np.ndarray] = np.sqrt(h2_arr.astype(np.float64))
+            hi8_sqrt_h2.setflags(write=False)
+        else:
+            hi8_shift = 8
+            hi8_f32 = None
+            e2_arr = None
+            hi8_sqrt_e2 = None
+            hi8_sqrt_h2 = None
+
         bsz = self._block_size
         blocks: List[_SlabBlock] = []
         for start in range(0, n, bsz):
             stop = min(n, start + bsz)
+            if use_blk:
+                b_min_p: Optional[Tuple[int, ...]] = tuple(
+                    min(ordered[idx].blk_projs[b] for idx in range(start, stop))  # type: ignore[index]
+                    for b in range(self._n_blocks)
+                )
+                b_max_p: Optional[Tuple[int, ...]] = tuple(
+                    max(ordered[idx].blk_projs[b] for idx in range(start, stop))  # type: ignore[index]
+                    for b in range(self._n_blocks)
+                )
+                b_max_r2: Optional[Tuple[int, ...]] = tuple(
+                    max(ordered[idx].blk_r2s[b] for idx in range(start, stop))  # type: ignore[index]
+                    for b in range(self._n_blocks)
+                )
+            else:
+                b_min_p = None
+                b_max_p = None
+                b_max_r2 = None
+            if pdim is not None and tail_r2_arr is not None:
+                bh_lo: Optional[np.ndarray] = vecs[start:stop, :pdim].min(axis=0).astype(np.int64)
+                bh_hi: Optional[np.ndarray] = vecs[start:stop, :pdim].max(axis=0).astype(np.int64)
+                bh_lo.setflags(write=False)
+                bh_hi.setflags(write=False)
+                b_max_tr2 = int(tail_r2_arr[start:stop].max())
+            else:
+                bh_lo = None
+                bh_hi = None
+                b_max_tr2 = 0
             blocks.append(
                 _SlabBlock(
                     start=start,
@@ -1098,6 +1444,12 @@ class FixedAnchorChordIndex:
                     max_p=ordered[stop - 1].projection,
                     max_r2=max(ordered[idx].r2 for idx in range(start, stop)),
                     min_sid=min(sids[start:stop]),
+                    blk_min_p=b_min_p,
+                    blk_max_p=b_max_p,
+                    blk_max_r2=b_max_r2,
+                    head_lo=bh_lo,
+                    head_hi=bh_hi,
+                    max_tail_r2=b_max_tr2,
                 )
             )
         self._slabs[cell_id] = _CellSlab(
@@ -1109,6 +1461,21 @@ class FixedAnchorChordIndex:
             max_r2=max_r2,
             min_sid=min_sid,
             blocks=tuple(blocks),
+            blk_min_p=cell_blk_min_p,
+            blk_max_p=cell_blk_max_p,
+            blk_max_r2=cell_blk_max_r2,
+            head_lo=cell_head_lo,
+            head_hi=cell_head_hi,
+            max_tail_r2=cell_max_tail_r2,
+            head_f64=head_f64,
+            tail_i16=tail_i16,
+            tail_r2=tail_r2_arr,
+            sqrt_tail_r2=sqrt_tail_arr,
+            hi8_shift=hi8_shift,
+            hi8_f32=hi8_f32,
+            hi8_e2=e2_arr,
+            hi8_sqrt_e2=hi8_sqrt_e2,
+            hi8_sqrt_h2=hi8_sqrt_h2,
         )
         self._cell_dirty[cell_id] = False
 
@@ -1132,12 +1499,24 @@ class FixedAnchorChordIndex:
         """Deterministically quantize ``vec`` to Q15 and enroll ``sid`` into its Epoch-0 cell."""
         key_sid = _string(sid)
         role = f"skill_role:{key_sid}" if role_key is None else _string(role_key)
-        x = quantize_q15(vec, self.dim)
+        x = quantize_q15(self._transform_single(vec), self.dim)
         x_f64 = x.astype(np.float64)
         ps = np.rint(self._poles_f64 @ x_f64).astype(np.int64)
         cell = int(np.argmax(ps))
         proj = int(ps[cell])
         r2 = dot_q15(x, x)
+        if self._n_blocks > 1:
+            pole_c = self.poles[cell]
+            blk_projs: Optional[Tuple[int, ...]] = tuple(
+                dot_q15(pole_c[lo:hi], x[lo:hi]) for lo, hi in self._block_slices
+            )
+            blk_r2s: Optional[Tuple[int, ...]] = tuple(
+                dot_q15(x[lo:hi], x[lo:hi]) for lo, hi in self._block_slices
+            )
+        else:
+            blk_projs = None
+            blk_r2s = None
+        tail_r2 = dot_q15(x[self._prefix_dim :], x[self._prefix_dim :]) if self._prefix_dim is not None else 0
         item = _FixedAnchorItem(
             sid=key_sid,
             role=role,
@@ -1145,6 +1524,9 @@ class FixedAnchorChordIndex:
             cell=cell,
             projection=proj,
             r2=r2,
+            blk_projs=blk_projs,
+            blk_r2s=blk_r2s,
+            tail_r2=tail_r2,
         )
         with self._lock, self.cstar._lock:
             self._sync_cstar_locked()
@@ -1185,13 +1567,20 @@ class FixedAnchorChordIndex:
         if n == 0:
             return []
 
-        q_mat = _quantize_q15_batch(np.asarray(vectors), self.dim)
+        raw_vecs = self._transform_batch(np.asarray(vectors))
+        q_mat = _quantize_q15_batch(raw_vecs, self.dim)
         if q_mat.shape[0] != n:
             raise ValueError("vectors row count must match sids length")
 
         cells = np.empty(n, dtype=np.int64)
         projs = np.empty(n, dtype=np.int64)
         r2s = np.empty(n, dtype=np.int64)
+        use_blk = self._n_blocks > 1
+        pdim = self._prefix_dim
+        blk_projs_arr = np.empty((n, self._n_blocks), dtype=np.int64) if use_blk else None
+        blk_r2s_arr = np.empty((n, self._n_blocks), dtype=np.int64) if use_blk else None
+        tail_r2s_arr = np.empty(n, dtype=np.int64) if pdim is not None else None
+
         chunk = 4096
         poles_t = self._poles_f64.T
         for start in range(0, n, chunk):
@@ -1202,6 +1591,19 @@ class FixedAnchorChordIndex:
             cells[start:stop] = c_idx
             projs[start:stop] = ps[np.arange(stop - start), c_idx]
             r2s[start:stop] = np.rint(np.einsum("ij,ij->i", xf, xf)).astype(np.int64)
+            if use_blk and blk_projs_arr is not None and blk_r2s_arr is not None:
+                pc_f64 = self._poles_f64[c_idx]
+                for b, (lo, hi) in enumerate(self._block_slices):
+                    xb = xf[:, lo:hi]
+                    blk_projs_arr[start:stop, b] = np.rint(
+                        np.einsum("ij,ij->i", xb, pc_f64[:, lo:hi])
+                    ).astype(np.int64)
+                    blk_r2s_arr[start:stop, b] = np.rint(
+                        np.einsum("ij,ij->i", xb, xb)
+                    ).astype(np.int64)
+            if pdim is not None and tail_r2s_arr is not None:
+                xt = xf[:, pdim:]
+                tail_r2s_arr[start:stop] = np.rint(np.einsum("ij,ij->i", xt, xt)).astype(np.int64)
 
         results: List[bool] = []
         with self._lock, self.cstar._lock:
@@ -1220,6 +1622,17 @@ class FixedAnchorChordIndex:
                 row_x = q_mat[i].copy()
                 row_x.setflags(write=False)
                 cell = int(cells[i])
+                bp = (
+                    tuple(int(v) for v in blk_projs_arr[i].tolist())
+                    if blk_projs_arr is not None
+                    else None
+                )
+                br = (
+                    tuple(int(v) for v in blk_r2s_arr[i].tolist())
+                    if blk_r2s_arr is not None
+                    else None
+                )
+                tr2 = int(tail_r2s_arr[i]) if tail_r2s_arr is not None else 0
                 self._items[sid] = _FixedAnchorItem(
                     sid=sid,
                     role=role,
@@ -1227,6 +1640,9 @@ class FixedAnchorChordIndex:
                     cell=cell,
                     projection=int(projs[i]),
                     r2=int(r2s[i]),
+                    blk_projs=bp,
+                    blk_r2s=br,
+                    tail_r2=tr2,
                 )
                 self._role_to_sid[role] = sid
                 self._cell_sids[cell].add(sid)
@@ -1284,7 +1700,7 @@ class FixedAnchorChordIndex:
         exact: bool = True,
         n_probe: Optional[int] = None,
     ) -> Tuple[List[Tuple[str, int]], Dict[str, Any]]:
-        """Retrieve top-k results alongside exact cell/block pruning telemetry."""
+        """Retrieve top-k results alongside exact cell/block/sub-vector pruning telemetry."""
         if type(top_k) is not int or top_k < 0:
             raise ValueError("top_k must be non-negative int")
         if type(exact) is not bool:
@@ -1292,10 +1708,51 @@ class FixedAnchorChordIndex:
         if n_probe is not None and (type(n_probe) is not int or n_probe < 1):
             raise ValueError("n_probe must be positive int or None")
 
-        q = quantize_q15(query, self.dim)
+        q = quantize_q15(self._transform_single(query), self.dim)
         q_f64 = q.astype(np.float64)
         q2 = dot_q15(q, q)
         angles = np.rint(self._poles_f64 @ q_f64).astype(np.int64)
+
+        use_blk = self._n_blocks > 1 and self._pole_blk_norms is not None and self._poles_blk_f64 is not None
+        if use_blk and self._poles_blk_f64 is not None:
+            q_blk_q2s: Tuple[int, ...] = tuple(
+                dot_q15(q[lo:hi], q[lo:hi]) for lo, hi in self._block_slices
+            )
+            q_blk_angles: Tuple[np.ndarray, ...] = tuple(
+                np.rint(self._poles_blk_f64[b] @ q_f64[lo:hi]).astype(np.int64)
+                for b, (lo, hi) in enumerate(self._block_slices)
+            )
+        else:
+            q_blk_q2s = ()
+            q_blk_angles = ()
+
+        pdim = self._prefix_dim
+        if pdim is not None:
+            q_head_i64 = q[:pdim].astype(np.int64)
+            q_head_f64 = q_f64[:pdim]
+            q_tail_f64 = q_f64[pdim:]
+            q_tail_r2 = dot_q15(q[pdim:], q[pdim:])
+            sqrt_q_tail_r2 = math.sqrt(float(q_tail_r2))
+        else:
+            q_head_i64 = None
+            q_head_f64 = None
+            q_tail_f64 = None
+            q_tail_r2 = 0
+            sqrt_q_tail_r2 = 0.0
+
+        use_hi8 = self._use_hi8_filter and self.dim <= 1024
+        if use_hi8:
+            q_hi8_shift, q_h8_arr, q_e2_arr, _ = _pack_hi8_matrix(q[None, :])
+            q_hi8_f32: Optional[np.ndarray] = q_h8_arr[0].astype(np.float32)
+            q_hi8_eq2 = int(q_e2_arr[0])
+            sqrt_q_hi8_eq2 = math.sqrt(float(q_hi8_eq2))
+            sqrt_q2 = math.sqrt(float(q2))
+        else:
+            q_hi8_shift = 8
+            q_hi8_f32 = None
+            q_hi8_eq2 = 0
+            sqrt_q_hi8_eq2 = 0.0
+            sqrt_q2 = 0.0
 
         with self._lock, self.cstar._lock:
             self._sync_cstar_locked()
@@ -1312,83 +1769,316 @@ class FixedAnchorChordIndex:
             "blocks_probed": 0,
             "blocks_pruned": 0,
             "dots_computed": 0,
+            "prefix_dots_computed": 0,
+            "hi8_dots_computed": 0,
+            "vectors_pruned_subvec": 0,
+            "effective_dim_ops_pct": 0.0,
         }
         if top_k == 0 or not active_slabs:
             return [], stats
 
         top: List[Tuple[int, str]] = []
         norms = self._pole_norms
+        pole_blk_norms = self._pole_blk_norms
+
+        def _exact_upper_bound(
+            cid: int,
+            min_p: int,
+            max_p: int,
+            max_r2: int,
+            b_min_p: Optional[Tuple[int, ...]],
+            b_max_p: Optional[Tuple[int, ...]],
+            b_max_r2: Optional[Tuple[int, ...]],
+            h_lo: Optional[np.ndarray],
+            h_hi: Optional[np.ndarray],
+            max_tr2: int,
+        ) -> int:
+            u = chord_bound(int(angles[cid]), norms[cid], q2, max_r2, min_p, max_p)
+            if use_blk and pole_blk_norms is not None and b_min_p is not None and b_max_p is not None and b_max_r2 is not None:
+                c_angles = tuple(int(q_blk_angles[b][cid]) for b in range(self._n_blocks))
+                u_blk = block_chord_bound(
+                    c_angles, pole_blk_norms[cid], q_blk_q2s, b_max_r2, b_min_p, b_max_p
+                )
+                if u_blk < u:
+                    u = u_blk
+            if pdim is not None and q_head_i64 is not None and h_lo is not None and h_hi is not None:
+                box_sum = int(np.maximum(q_head_i64 * h_lo, q_head_i64 * h_hi).sum())
+                u_box = prefix_tail_bound(box_sum, q_tail_r2, max_tr2)
+                if u_box < u:
+                    u = u_box
+            return u
+
+        def _score_block(slab: _CellSlab, blk: _SlabBlock) -> None:
+            start, stop = blk.start, blk.stop
+            m = stop - start
+            # Fast Path A: Exact Prefix-Tail Sub-Vector Pruning when top-k is populated & tail energy <= 25%
+            if (
+                pdim is not None
+                and slab.head_f64 is not None
+                and slab.tail_i16 is not None
+                and slab.sqrt_tail_r2 is not None
+                and q_head_f64 is not None
+                and q_tail_f64 is not None
+                and len(top) == top_k
+                and (q_tail_r2 * 4 <= q2 and blk.max_tail_r2 * 4 <= blk.max_r2)
+            ):
+                tau = -top[-1][0]
+                head_sc = np.rint(slab.head_f64[start:stop] @ q_head_f64).astype(np.int64)
+                stats["prefix_dots_computed"] += m
+                if q_tail_r2 == 0:
+                    tail_slack = np.zeros(m, dtype=np.int64)
+                else:
+                    # +2 integer safety margin strictly exceeds 3-ULP binary64 sqrt rounding (< 0.03)
+                    tail_slack = np.floor(sqrt_q_tail_r2 * slab.sqrt_tail_r2[start:stop]).astype(np.int64) + 2
+                ub_vec = head_sc + tail_slack
+                cand_local = np.flatnonzero(ub_vec >= tau)
+                n_cand = int(cand_local.size)
+                stats["vectors_pruned_subvec"] += m - n_cand
+                if n_cand == 0:
+                    return
+                if n_cand * 3 <= m:
+                    tail_sub = slab.tail_i16[start + cand_local].astype(np.float64)
+                    tail_sc = np.rint(tail_sub @ q_tail_f64).astype(np.int64)
+                    stats["dots_computed"] += n_cand
+                    full_sc = head_sc[cand_local] + tail_sc
+                    for pos_k in range(n_cand):
+                        loc_i = int(cand_local[pos_k])
+                        entry = (-int(full_sc[pos_k]), slab.sids[start + loc_i])
+                        if entry < top[-1]:
+                            bisect.insort(top, entry)
+                            top.pop()
+                    return
+                # Contiguous tail fallback if >33% survive
+                tail_sc_all = np.rint(slab.tail_i16[start:stop].astype(np.float64) @ q_tail_f64).astype(np.int64)
+                stats["dots_computed"] += m
+                _merge_block_scores(top, top_k, head_sc + tail_sc_all, slab.sids, start)
+                return
+
+            # Fast Path B: Exact 0-ULP Shift-Adaptive hi8 Sub-Vector Pruning (works even on isotropic!)
+            if (
+                use_hi8
+                and slab.hi8_f32 is not None
+                and slab.hi8_sqrt_e2 is not None
+                and slab.hi8_sqrt_h2 is not None
+                and q_hi8_f32 is not None
+                and len(top) == top_k
+            ):
+                tau = -top[-1][0]
+                sx = slab.hi8_shift
+                coarse = np.rint(slab.hi8_f32[start:stop] @ q_hi8_f32).astype(np.int64)
+                stats["hi8_dots_computed"] += m
+                b1 = (
+                    (np.floor(sqrt_q_hi8_eq2 * slab.hi8_sqrt_h2[start:stop]).astype(np.int64) + 2) << sx
+                    if q_hi8_eq2 > 0
+                    else np.zeros(m, dtype=np.int64)
+                )
+                b2 = np.floor(sqrt_q2 * slab.hi8_sqrt_e2[start:stop]).astype(np.int64) + 2
+                ub_vec = (coarse << (sx + q_hi8_shift)) + b1 + b2
+                cand_local = np.flatnonzero(ub_vec >= tau)
+                n_cand = int(cand_local.size)
+                stats["vectors_pruned_subvec"] += m - n_cand
+                if n_cand == 0:
+                    return
+                if n_cand * 3 <= m:
+                    sub_f64 = slab.vectors_i16[start + cand_local].astype(np.float64)
+                    full_sc = np.rint(sub_f64 @ q_f64).astype(np.int64)
+                    stats["dots_computed"] += n_cand
+                    for pos_k in range(n_cand):
+                        loc_i = int(cand_local[pos_k])
+                        entry = (-int(full_sc[pos_k]), slab.sids[start + loc_i])
+                        if entry < top[-1]:
+                            bisect.insort(top, entry)
+                            top.pop()
+                    return
+
+            # Default Exact 0-ULP Full binary64 DGEMV Path
+            sub_f64 = slab.vectors_i16[start:stop].astype(np.float64)
+            scores = np.rint(sub_f64 @ q_f64).astype(np.int64)
+            stats["dots_computed"] += m
+            _merge_block_scores(top, top_k, scores, slab.sids, start)
+
+        def _score_whole_slab_hi8(slab: _CellSlab) -> bool:
+            """Score an entire cell slab in ONE contiguous float32 0-ULP hi8 SGEMV!"""
+            if (
+                not use_hi8
+                or slab.hi8_f32 is None
+                or slab.hi8_sqrt_e2 is None
+                or slab.hi8_sqrt_h2 is None
+                or q_hi8_f32 is None
+                or len(top) < top_k
+            ):
+                return False
+            m = len(slab.sids)
+            tau = -top[-1][0]
+            sx = slab.hi8_shift
+            coarse = np.rint(slab.hi8_f32 @ q_hi8_f32).astype(np.int64)
+            stats["hi8_dots_computed"] += m
+            stats["blocks_probed"] += len(slab.blocks)
+            b1 = (
+                (np.floor(sqrt_q_hi8_eq2 * slab.hi8_sqrt_h2).astype(np.int64) + 2) << sx
+                if q_hi8_eq2 > 0
+                else np.zeros(m, dtype=np.int64)
+            )
+            b2 = np.floor(sqrt_q2 * slab.hi8_sqrt_e2).astype(np.int64) + 2
+            ub_vec = (coarse << (sx + q_hi8_shift)) + b1 + b2
+            cand_local = np.flatnonzero(ub_vec >= tau)
+            n_cand = int(cand_local.size)
+            stats["vectors_pruned_subvec"] += m - n_cand
+            if n_cand == 0:
+                return True
+            if n_cand * 3 <= m:
+                sub_f64 = slab.vectors_i16[cand_local].astype(np.float64)
+                full_sc = np.rint(sub_f64 @ q_f64).astype(np.int64)
+                stats["dots_computed"] += n_cand
+                for pos_k in range(n_cand):
+                    loc_i = int(cand_local[pos_k])
+                    entry = (-int(full_sc[pos_k]), slab.sids[loc_i])
+                    if entry < top[-1]:
+                        bisect.insort(top, entry)
+                        top.pop()
+                return True
+            sub_f64 = slab.vectors_i16.astype(np.float64)
+            full_sc = np.rint(sub_f64 @ q_f64).astype(np.int64)
+            stats["dots_computed"] += m
+            _merge_block_scores(top, top_k, full_sc, slab.sids, 0)
+            return True
 
         if exact:
             ranked_cells: List[Tuple[int, str, int, _CellSlab]] = []
             for slab in active_slabs:
                 cid = slab.cell_id
-                u = chord_bound(int(angles[cid]), norms[cid], q2, slab.max_r2, slab.min_p, slab.max_p)
+                u = _exact_upper_bound(
+                    cid,
+                    slab.min_p,
+                    slab.max_p,
+                    slab.max_r2,
+                    slab.blk_min_p,
+                    slab.blk_max_p,
+                    slab.blk_max_r2,
+                    slab.head_lo,
+                    slab.head_hi,
+                    slab.max_tail_r2,
+                )
                 ranked_cells.append((-u, slab.min_sid, cid, slab))
-            ranked_cells.sort(key=lambda t: (t[0], t[1], t[2]))
+            # Prefer highest query-pole alignment first when upper bounds tie so tau tightens fast!
+            ranked_cells.sort(key=lambda t: (t[0], -int(angles[t[2]]), t[1], t[2]))
 
             for idx_cell, (neg_u, cell_min_sid, cid, slab) in enumerate(ranked_cells):
-                if len(top) == top_k and (neg_u, cell_min_sid) >= top[-1]:
-                    rem = ranked_cells[idx_cell:]
-                    stats["cells_pruned"] += len(rem)
-                    stats["blocks_pruned"] += sum(len(item[3].blocks) for item in rem)
-                    break
+                if len(top) == top_k:
+                    if neg_u > top[-1][0]:
+                        rem = ranked_cells[idx_cell:]
+                        stats["cells_pruned"] += len(rem)
+                        stats["blocks_pruned"] += sum(len(item[3].blocks) for item in rem)
+                        break
+                    if (neg_u, cell_min_sid) >= top[-1]:
+                        stats["cells_pruned"] += 1
+                        stats["blocks_pruned"] += len(slab.blocks)
+                        continue
 
                 stats["cells_probed"] += 1
+                # When hi8 is active and prefix-tail is not tighter, run 1 contiguous slab SGEMV!
+                if (
+                    use_hi8
+                    and len(top) == top_k
+                    and not (pdim is not None and q_tail_r2 * 4 <= q2 and slab.max_tail_r2 * 4 <= slab.max_r2)
+                    and _score_whole_slab_hi8(slab)
+                ):
+                    continue
                 a_j = int(angles[cid])
-                c_j = norms[cid]
                 blocks = slab.blocks
                 block_iter = reversed(blocks) if a_j >= 0 else iter(blocks)
                 multi_block = len(blocks) > 1
                 for blk in block_iter:
                     if multi_block and len(top) == top_k:
-                        bu = chord_bound(a_j, c_j, q2, blk.max_r2, blk.min_p, blk.max_p)
+                        bu = _exact_upper_bound(
+                            cid,
+                            blk.min_p,
+                            blk.max_p,
+                            blk.max_r2,
+                            blk.blk_min_p,
+                            blk.blk_max_p,
+                            blk.blk_max_r2,
+                            blk.head_lo,
+                            blk.head_hi,
+                            blk.max_tail_r2,
+                        )
                         if (-bu, blk.min_sid) >= top[-1]:
                             stats["blocks_pruned"] += 1
                             continue
                     stats["blocks_probed"] += 1
-                    sub_f64 = slab.vectors_i16[blk.start:blk.stop].astype(np.float64)
-                    scores = np.rint(sub_f64 @ q_f64).astype(np.int64)
-                    stats["dots_computed"] += int(scores.size)
-                    _merge_block_scores(top, top_k, scores, slab.sids, blk.start)
+                    _score_block(slab, blk)
         else:
             probe_limit = (
                 n_probe
                 if n_probe is not None
                 else min(len(active_slabs), max(1, int(math.isqrt(len(self.poles)))))
             )
-            ann_cells: List[Tuple[int, int, _CellSlab]] = []
+            ann_cells: List[Tuple[int, int, int, _CellSlab]] = []
             for slab in active_slabs:
                 cid = slab.cell_id
-                u = chord_bound(int(angles[cid]), norms[cid], q2, slab.max_r2, slab.min_p, slab.max_p)
-                ann_cells.append((-u, cid, slab))
-            ann_cells.sort(key=lambda t: (t[0], t[1]))
+                u = _exact_upper_bound(
+                    cid,
+                    slab.min_p,
+                    slab.max_p,
+                    slab.max_r2,
+                    slab.blk_min_p,
+                    slab.blk_max_p,
+                    slab.blk_max_r2,
+                    slab.head_lo,
+                    slab.head_hi,
+                    slab.max_tail_r2,
+                )
+                ann_cells.append((-u, -int(angles[cid]), cid, slab))
+            ann_cells.sort(key=lambda t: (t[0], t[1], t[2]))
             selected = ann_cells[:probe_limit]
             stats["cells_pruned"] = len(ann_cells) - len(selected)
-            stats["blocks_pruned"] = sum(len(item[2].blocks) for item in ann_cells[probe_limit:])
+            stats["blocks_pruned"] = sum(len(item[3].blocks) for item in ann_cells[probe_limit:])
 
-            for neg_u, cid, slab in selected:
+            for neg_u, _, cid, slab in selected:
                 if len(top) == top_k and (neg_u, slab.min_sid) >= top[-1]:
                     stats["cells_pruned"] += 1
                     stats["blocks_pruned"] += len(slab.blocks)
                     continue
                 stats["cells_probed"] += 1
+                if (
+                    use_hi8
+                    and len(top) == top_k
+                    and not (pdim is not None and q_tail_r2 * 4 <= q2 and slab.max_tail_r2 * 4 <= slab.max_r2)
+                    and _score_whole_slab_hi8(slab)
+                ):
+                    continue
                 a_j = int(angles[cid])
-                c_j = norms[cid]
                 blocks = slab.blocks
                 block_iter = reversed(blocks) if a_j >= 0 else iter(blocks)
                 multi_block = len(blocks) > 1
                 for blk in block_iter:
                     if multi_block and len(top) == top_k:
-                        bu = chord_bound(a_j, c_j, q2, blk.max_r2, blk.min_p, blk.max_p)
+                        bu = _exact_upper_bound(
+                            cid,
+                            blk.min_p,
+                            blk.max_p,
+                            blk.max_r2,
+                            blk.blk_min_p,
+                            blk.blk_max_p,
+                            blk.blk_max_r2,
+                            blk.head_lo,
+                            blk.head_hi,
+                            blk.max_tail_r2,
+                        )
                         if (-bu, blk.min_sid) >= top[-1]:
                             stats["blocks_pruned"] += 1
                             continue
                     stats["blocks_probed"] += 1
-                    sub_f64 = slab.vectors_i16[blk.start:blk.stop].astype(np.float64)
-                    scores = np.rint(sub_f64 @ q_f64).astype(np.int64)
-                    stats["dots_computed"] += int(scores.size)
-                    _merge_block_scores(top, top_k, scores, slab.sids, blk.start)
+                    _score_block(slab, blk)
+
+        if n_live > 0:
+            full_ops = stats["dots_computed"] * self.dim
+            pref_ops = stats["prefix_dots_computed"] * (pdim if pdim is not None else 0)
+            hi8_ops = stats["hi8_dots_computed"] * self.dim // 4  # 1-byte/dim int8 vs 4-byte/8-byte
+            stats["effective_dim_ops_pct"] = round(
+                100.0 * float(full_ops + pref_ops + hi8_ops) / float(n_live * self.dim),
+                3,
+            )
 
         return [(sid, -neg_sc) for neg_sc, sid in top], stats
 
@@ -1397,13 +2087,34 @@ class FixedAnchorChordIndex:
         with self._lock, self.cstar._lock:
             self._sync_cstar_locked()
             self._ensure_slabs_locked()
-            h = hashlib.sha256(b"Jubilee-FixedAnchorChordIndex-v1\0")
+            v2_mode = (
+                self._basis_f64 is not None
+                or self._n_blocks > 1
+                or self._prefix_dim is not None
+            )
+            tag = (
+                b"Jubilee-FixedAnchorChordIndex-v2\0"
+                if v2_mode
+                else b"Jubilee-FixedAnchorChordIndex-v1\0"
+            )
+            h = hashlib.sha256(tag)
 
             def frame(blob: bytes) -> None:
                 h.update(len(blob).to_bytes(8, "big"))
                 h.update(blob)
 
             frame(struct.pack(">QQQ", self.dim, len(self.poles), self._block_size))
+            if v2_mode:
+                frame(
+                    struct.pack(
+                        ">QQQ",
+                        self._n_blocks,
+                        0 if self._prefix_dim is None else self._prefix_dim,
+                        1 if self._basis_f64 is not None else 0,
+                    )
+                )
+                if self._basis_f64 is not None:
+                    frame(self._basis_f64.astype("<f8", copy=False).tobytes())
             frame(self.poles.astype("<i2", copy=False).tobytes())
             frame(struct.pack(">Q", len(self._items)))
             for cid, slab in enumerate(self._slabs):
@@ -1442,7 +2153,11 @@ __all__ = [
     "dot",
     "chord_bound",
     "chord",
+    "block_chord_bound",
+    "prefix_tail_bound",
+    "hi8_chord_bound",
     "make_epoch0_poles",
+    "make_epoch0_public_basis",
     "ChordHybridMemory",
     "FixedAnchorChordIndex",
 ]

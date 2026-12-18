@@ -865,6 +865,185 @@ class TestD02GhostRank(unittest.TestCase):
         with self.assertRaises(ValueError):
             cal.add("k2", to_new={"k0": 1, "k1": 1}, from_new={"k0": 1, "k1": 1}, public=[1, 1])
 
+    def test_zero_label_subject_extractor_and_symmetric_two_view_builder(self):
+        # Capitalized multi-word entity extraction on questions and masked facts
+        q1 = "Where do after-hours emergencies for Northern Meridian Harbor get directed?"
+        d1 = "The maritime customs clearance escalation desk for Northern Meridian Harbor routes overnight alerts to Lisbon Hub."
+        span1 = (d1.index("Lisbon Hub"), d1.index("Lisbon Hub") + len("Lisbon Hub"))
+
+        self.assertEqual(gr.extract_prose_subject(q1), "Northern Meridian Harbor")
+        v0_d, v1_d_full, v1_d_shell = gr.build_two_view_texts(d1, answer_span=span1)
+        self.assertEqual(v0_d, "Northern Meridian Harbor")
+        self.assertNotIn("Lisbon Hub", v0_d)
+        self.assertNotIn("Lisbon Hub", v1_d_full)
+        self.assertNotIn("Lisbon Hub", v1_d_shell)
+        self.assertIn("[VALUE]", v1_d_full)
+        self.assertIn("[ENTITY]", v1_d_shell)
+        self.assertNotIn("Northern Meridian Harbor", v1_d_shell)
+
+        v0_q, v1_q_full, v1_q_shell = gr.build_two_view_texts(q1)
+        self.assertEqual(v0_q, v0_d)  # View-0 space matches identically!
+        self.assertEqual(v1_q_shell, "Where do after-hours emergencies for [ENTITY] get directed?")
+
+        # CamelCase / short multi-word proper nouns & lowercase fallback
+        self.assertEqual(gr.extract_prose_subject("Who approves runs at Vespera BioLabs?"), "Vespera BioLabs")
+        self.assertEqual(
+            gr.extract_prose_subject("where do after-hours emergencies for northern meridian harbor get directed?"),
+            "northern meridian harbor",
+        )
+
+        # Generic boilerplate guard prompts return empty subject -> fallback cleanly without zero-sub
+        for gp in (
+            "Where do after-hours emergencies get directed?",
+            "Which desk routes overnight alerts?",
+            "What hub manages nighttime alert routing?",
+        ):
+            self.assertEqual(gr.extract_prose_subject(gp), "")
+            gv0, gvf, gvs = gr.build_two_view_texts(gp)
+            self.assertEqual(gv0, gp)
+            self.assertEqual(gvf, gp)
+            self.assertEqual(gvs, "")
+
+        # Order-invariant deterministic batch encoding via encode_two_view_q15
+        def det_embed(texts):
+            out = np.zeros((len(texts), 32), dtype=np.float64)
+            for idx_t, s in enumerate(texts):
+                h = gr.hashlib.sha256(s.encode("utf-8")).digest()
+                out[idx_t] = np.frombuffer(h, dtype=np.uint8).astype(np.float64) - 127.5
+            return out
+
+        batch_texts = [q1, "Who approves runs at Vespera BioLabs?", "Where do after-hours emergencies get directed?"]
+        e_fwd = gr.encode_two_view_q15(det_embed, batch_texts)
+        e_rev = gr.encode_two_view_q15(det_embed, list(reversed(batch_texts)))
+        self.assertEqual(e_fwd.shape, (3, 2, 32))
+        self.assertEqual(e_fwd.dtype, np.dtype("<i2"))
+        self.assertFalse(e_fwd.flags.writeable)
+        np.testing.assert_array_equal(e_fwd, e_rev[::-1])
+
+
+class TestV1021SubspaceBlockAndHi8Chord(unittest.TestCase):
+    def _brute_force_rotated(self, items: dict[str, np.ndarray], query: np.ndarray, dim: int, basis: np.ndarray | None, top_k: int):
+        q_in = query if basis is None else (np.asarray(query, dtype=np.float64) @ basis.T)
+        q = ch.quantize_q15(q_in, dim).astype(np.int64)
+        scored = []
+        for sid, raw_v in items.items():
+            v_in = raw_v if basis is None else (np.asarray(raw_v, dtype=np.float64) @ basis.T)
+            x = ch.quantize_q15(v_in, dim).astype(np.int64)
+            scored.append((-int(np.dot(q, x)), sid))
+        scored.sort()
+        return [(sid, -neg_s) for neg_s, sid in scored[:top_k]]
+
+    def test_exact_block_prefix_and_hi8_bound_inequalities(self):
+        rng = np.random.default_rng(20261218)
+        dim = 64
+        slices = ch._make_block_slices(dim, 8)
+        pole = ch.quantize_q15(rng.normal(size=dim), dim)
+        p_norms = [ch.dot_q15(pole[a:b], pole[a:b]) for a, b in slices]
+        for _ in range(300):
+            q = ch.quantize_q15(rng.normal(size=dim), dim)
+            x = ch.quantize_q15(rng.normal(size=dim), dim)
+            exact = ch.dot_q15(q, x)
+            # 1) block_chord_bound
+            angs = [ch.dot_q15(pole[a:b], q[a:b]) for a, b in slices]
+            q2s = [ch.dot_q15(q[a:b], q[a:b]) for a, b in slices]
+            r2s = [ch.dot_q15(x[a:b], x[a:b]) + 10 for a, b in slices]
+            ps = [ch.dot_q15(pole[a:b], x[a:b]) for a, b in slices]
+            los = [p - 500 for p in ps]
+            his = [p + 500 for p in ps]
+            self.assertGreaterEqual(ch.block_chord_bound(angs, p_norms, q2s, r2s, los, his), exact)
+            # 2) prefix_tail_bound
+            head = ch.dot_q15(q[:16], x[:16])
+            qt2 = ch.dot_q15(q[16:], q[16:])
+            xt2 = ch.dot_q15(x[16:], x[16:])
+            self.assertGreaterEqual(ch.prefix_tail_bound(head, qt2, xt2), exact)
+            # 3) hi8_chord_bound
+            sx, hx, ex2, h2x = ch._pack_hi8_matrix(x[None, :])
+            sq, hq, eq2, _ = ch._pack_hi8_matrix(q[None, :])
+            coarse = int(hq[0].astype(np.int64) @ hx[0].astype(np.int64))
+            ub_hi8 = ch.hi8_chord_bound(coarse, sx, sq, int(eq2[0]), int(h2x[0]), ch.dot_q15(q, q), int(ex2[0]))
+            self.assertGreaterEqual(ub_hi8, exact)
+
+    def test_public_basis_prefix_block_and_hi8_exact_hot_eq_cold(self):
+        rng = np.random.default_rng(8888)
+        py_rng = random.Random(8888)
+        dim = 128
+        n_docs = 1500
+        sv = np.array([1.0 / ((i + 1) ** 0.85) for i in range(dim)], dtype=np.float64)
+        rot_true, _ = np.linalg.qr(rng.normal(size=(dim, dim)))
+        pub_anchors = (rng.normal(size=(128, dim)) * sv[None, :]) @ rot_true.T
+
+        basis1, poles1 = ch.make_epoch0_public_basis(pub_anchors, n_poles=32, subspace_dim=24, seed=5)
+        basis2, poles2 = ch.make_epoch0_public_basis(pub_anchors, n_poles=32, subspace_dim=24, seed=5)
+        np.testing.assert_array_equal(basis1, basis2)
+        np.testing.assert_array_equal(poles1, poles2)
+        np.testing.assert_allclose(basis1 @ basis1.T, np.eye(dim), atol=1e-12)
+
+        vecs = (rng.normal(size=(n_docs, dim)) * sv[None, :]) @ rot_true.T
+        sids = [f"d{i:05d}" for i in range(n_docs)]
+        idx = ch.FixedAnchorChordIndex(
+            dim,
+            poles=poles1,
+            poles_prequantized=True,
+            basis=basis1,
+            n_blocks=8,
+            prefix_dim=24,
+            block_size=64,
+        )
+        self.assertTrue(all(idx.enroll_batch(sids, vecs)))
+        items = {sids[i]: vecs[i] for i in range(n_docs)}
+
+        total_pruned_cells = 0
+        total_pruned_subvec = 0
+        for qi in range(25):
+            q = vecs[qi] + 0.35 * ((rng.normal(size=dim) * sv) @ rot_true.T)
+            got, st = idx.retrieve_with_stats(q, top_k=10, exact=True)
+            gold = self._brute_force_rotated(items, q, dim, basis1, top_k=10)
+            self.assertEqual(got, gold)
+            total_pruned_cells += st["cells_pruned"]
+            total_pruned_subvec += st["vectors_pruned_subvec"]
+        self.assertGreater(total_pruned_cells + total_pruned_subvec, 0)
+
+        # Hot == Cold across 6 random k! permutations after 300 live excisions (both exact & ANN!)
+        excised = sids[:300]
+        for s in excised:
+            self.assertTrue(idx.hot_excise(s))
+        surv_pairs = [(sids[i], vecs[i]) for i in range(300, n_docs)]
+        q_probe = vecs[305] + 0.25 * ((rng.normal(size=dim) * sv) @ rot_true.T)
+        hot_dig = idx.canonical_digest()
+        hot_ex = idx.retrieve(q_probe, top_k=10, exact=True)
+        hot_ann = idx.retrieve(q_probe, top_k=10, exact=False, n_probe=8)
+        for p in range(6):
+            perm = list(surv_pairs)
+            py_rng.shuffle(perm)
+            cold = ch.FixedAnchorChordIndex(
+                dim,
+                poles=poles1,
+                poles_prequantized=True,
+                basis=basis1,
+                n_blocks=8,
+                prefix_dim=24,
+                block_size=64,
+            )
+            self.assertTrue(all(cold.enroll_batch([x[0] for x in perm], np.stack([x[1] for x in perm]))))
+            self.assertEqual(cold.canonical_digest(), hot_dig)
+            self.assertEqual(cold.retrieve(q_probe, top_k=10, exact=True), hot_ex)
+            self.assertEqual(cold.retrieve(q_probe, top_k=10, exact=False, n_probe=8), hot_ann)
+
+        # Unrotated isotropic hi8 exact filter: 0 mismatches + real sub-vector pruning!
+        iso_vecs = rng.normal(size=(800, dim))
+        iso_sids = [f"iso{i:04d}" for i in range(800)]
+        iso_idx = ch.FixedAnchorChordIndex(dim, n_poles=16, seed=9, use_hi8_filter=True, block_size=64)
+        self.assertTrue(all(iso_idx.enroll_batch(iso_sids, iso_vecs)))
+        iso_map = {iso_sids[i]: iso_vecs[i] for i in range(800)}
+        hi8_pruned = 0
+        for qi in range(20):
+            q = iso_vecs[qi] + 0.5 * rng.normal(size=dim)
+            got, st = iso_idx.retrieve_with_stats(q, top_k=10, exact=True)
+            gold = self._brute_force_rotated(iso_map, q, dim, None, top_k=10)
+            self.assertEqual(got, gold)
+            hi8_pruned += st["vectors_pruned_subvec"]
+        self.assertGreater(hi8_pruned, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

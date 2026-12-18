@@ -885,9 +885,13 @@ from .chord_index import (
     Q15_SCALE_SQ,
     ChordHybridMemory,
     FixedAnchorChordIndex,
+    block_chord_bound,
     chord_bound,
     dot_q15,
+    hi8_chord_bound,
     make_epoch0_poles,
+    make_epoch0_public_basis,
+    prefix_tail_bound,
     quantize_q15,
 )
 from .ghost_rank import (
@@ -897,12 +901,17 @@ from .ghost_rank import (
     GhostKernel,
     GhostRank,
     SingletonMax,
+    build_owner_probe_text,
+    build_two_view_texts,
     cutoffs as ghost_rank_cutoffs,
+    encode_two_view_q15,
+    extract_prose_subject,
     ghost_count,
     lattice as ghost_rank_lattice,
+    make_subject_masked_shell,
 )
 
-__version__ = "10.2.0"
+__version__ = "10.2.1"
 
 _LAZY_TORCH_EXPORTS = {
     "fused_mw_e5": (".mw_e5_triton_nccl", "fused_mw_e5"),
@@ -1710,7 +1719,11 @@ __all__ = [
     "quantize_q15",
     "dot_q15",
     "chord_bound",
+    "block_chord_bound",
+    "prefix_tail_bound",
+    "hi8_chord_bound",
     "make_epoch0_poles",
+    "make_epoch0_public_basis",
     "ChordHybridMemory",
     "FixedAnchorChordIndex",
     "DEFAULT_MAX_CELL_SIZE",
@@ -1722,4 +1735,9 @@ __all__ = [
     "GhostRank",
     "SingletonMax",
     "GhostCalibration",
+    "extract_prose_subject",
+    "make_subject_masked_shell",
+    "build_owner_probe_text",
+    "build_two_view_texts",
+    "encode_two_view_q15",
 ]

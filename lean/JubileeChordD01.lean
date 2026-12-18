@@ -151,6 +151,85 @@ theorem interval_cut {C Q X A p s R e k : Int} (cp : 0 < C)
       + (C*(s-k)-A*(p-e))*(C*(s-k)-A*(p-e)) := by grind
   omega
 
+-- Disjoint-block CHORD summation soundness: summing valid per-block integer upper
+-- bounds yields a valid upper bound on the full inner product.
+def sumInt : List Int → Int
+  | [] => 0
+  | x :: xs => x + sumInt xs
+
+theorem block_chord_sum :
+    ∀ (scores bounds : List Int),
+      scores.length = bounds.length →
+      (∀ i (h1 : i < scores.length) (h2 : i < bounds.length), scores[i]'h1 ≤ bounds[i]'h2) →
+      sumInt scores ≤ sumInt bounds
+  | [], [], _, _ => by simp [sumInt]
+  | s :: ss, u :: us, hlen, hle => by
+    have h0 : s ≤ u := hle 0 (by simp) (by simp)
+    have hrest : sumInt ss ≤ sumInt us :=
+      block_chord_sum ss us (by simpa using hlen) (fun i h1 h2 =>
+        hle (i + 1) (Nat.succ_lt_succ h1) (Nat.succ_lt_succ h2))
+    simp only [sumInt]
+    omega
+  | [], _ :: _, hlen, _ => by simp at hlen
+  | _ :: _, [], hlen, _ => by simp at hlen
+
+-- Prefix-tail exact integer Cauchy-Schwarz soundness:
+-- splitting q @ x = head + tail where tail satisfies PSD and X_tail <= R_tail.
+theorem prefix_tail_bound {head tail Q X R root : Int}
+    (h : PSD 1 Q X 0 0 tail) (big : X ≤ R) (nonneg : 0 ≤ root)
+    (cut : Q * R < (root + 1) * (root + 1)) :
+    head + tail ≤ head + root := by
+  have g := chord_gram (cp := by decide) h big
+  simp at g
+  by_cases ok : tail ≤ root
+  · omega
+  · have bad := Int.mul_self_le_mul_self (a := root + 1) (b := tail) (by omega) (by omega)
+    omega
+
+-- Coordinate-box upper bound soundness for a single coordinate and summed head prefix.
+theorem box_coord_bound (q x lo hi : Int) (hlo : lo ≤ x) (hhi : x ≤ hi) :
+    q * x ≤ max (q * lo) (q * hi) := by
+  by_cases hq : 0 ≤ q
+  · have h1 := Int.mul_le_mul_of_nonneg_left hhi hq
+    exact Int.le_trans h1 (Int.le_max_right _ _)
+  · have hq' : 0 ≤ -q := by omega
+    have h1 := Int.mul_le_mul_of_nonneg_left hlo hq'
+    have h2 : q * x ≤ q * lo := by grind
+    exact Int.le_trans h2 (Int.le_max_left _ _)
+
+theorem box_head_bound :
+    ∀ (qs xs los his : List Int),
+      qs.length = xs.length →
+      xs.length = los.length →
+      los.length = his.length →
+      (∀ i (hx : i < xs.length) (hlo : i < los.length) (hhi : i < his.length),
+        los[i]'hlo ≤ xs[i]'hx ∧ xs[i]'hx ≤ his[i]'hhi) →
+      inner (qs.zip xs) ≤
+        sumInt ((qs.zip los).zipWith (fun ql h => max (ql.1 * ql.2) (ql.1 * h)) his)
+  | [], [], [], [], _, _, _, _ => by simp [inner, sumInt]
+  | q :: qs, x :: xs, lo :: los, hi :: his, h1, h2, h3, hbounds => by
+    obtain ⟨hb1, hb2⟩ := hbounds 0 (by simp) (by simp) (by simp)
+    have hcoord := box_coord_bound q x lo hi hb1 hb2
+    have hrest := box_head_bound qs xs los his (by simpa using h1) (by simpa using h2)
+      (by simpa using h3) (fun i hx hlo hhi =>
+        hbounds (i + 1) (Nat.succ_lt_succ hx) (Nat.succ_lt_succ hlo) (Nat.succ_lt_succ hhi))
+    simp only [List.zip_cons_cons, inner, List.zipWith_cons_cons, sumInt]
+    omega
+  | [], _ :: _, _, _, h1, _, _, _ => by simp at h1
+  | _ :: _, [], _, _, h1, _, _, _ => by simp at h1
+  | _ :: _, _ :: _, [], _, _, h2, _, _ => by simp at h2
+  | _ :: _, _ :: _, _ :: _, [], _, _, h3, _ => by simp at h3
+
+-- Shift-adaptive hi8 exact integer decomposition upper bound soundness:
+-- For q = sq * qH + rQ and x = sx * xH + rX with non-negative shifts sx, sq,
+-- inner (q, x) <= (sx * sq) * (qH . xH) + sx * b1 + b2.
+theorem hi8_shift_bound
+    {sx sq qH_xH rQ_xH q_rX b1 b2 : Int}
+    (hsx : 0 ≤ sx) (hb1 : rQ_xH ≤ b1) (hb2 : q_rX ≤ b2) :
+    (sx * sq) * qH_xH + sx * rQ_xH + q_rX ≤ (sx * sq) * qH_xH + sx * b1 + b2 := by
+  have hm := Int.mul_le_mul_of_nonneg_left hb1 hsx
+  omega
+
 #print axioms interval_cut
 #print axioms dot64
 #print axioms psd_zero
@@ -160,5 +239,10 @@ theorem interval_cut {C Q X A p s R e k : Int} (cp : 0 < C)
 #print axioms prune_ties
 #print axioms hot_cold
 #print axioms sticky
+#print axioms block_chord_sum
+#print axioms prefix_tail_bound
+#print axioms box_coord_bound
+#print axioms box_head_bound
+#print axioms hi8_shift_bound
 
 end JubileeChordD01
